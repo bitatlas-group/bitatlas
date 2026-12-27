@@ -1,4 +1,11 @@
 import type { RoutesConfig } from '@x402/core/server';
+import {
+  createUploadUrl,
+  declareDiscovery,
+  getDownloadUrl,
+  registerFile,
+  renewFile,
+} from './x402Discovery';
 
 // Network identifiers
 // Base Mainnet: eip155:8453
@@ -41,12 +48,27 @@ export const x402Config = {
 const priced = (price: string, maxTimeoutSeconds: number, description: string) => ({
   accepts: { scheme: 'exact', price, network: NETWORK as any, payTo: PAY_TO, maxTimeoutSeconds },
   description,
+  mimeType: 'application/json',
 });
 
+// GET /files has no discovery metadata: it always returns 400 to anonymous
+// callers, so listing it in a catalog would send agents to a dead end.
 export const x402Routes: RoutesConfig = {
-  'POST /files/upload-url': priced(PRICE_UPLOAD, 120, 'Generate a presigned upload URL for encrypted file storage'),
-  'POST /files': priced(PRICE_UPLOAD, 120, 'Register an uploaded file in the BitAtlas vault'),
+  'POST /files/upload-url': {
+    ...priced(PRICE_UPLOAD, 120, 'Generate a presigned upload URL for encrypted file storage'),
+    extensions: declareDiscovery('POST', createUploadUrl),
+  },
+  'POST /files': {
+    ...priced(PRICE_UPLOAD, 120, 'Register an uploaded file in the BitAtlas vault'),
+    extensions: declareDiscovery('POST', registerFile),
+  },
   'GET /files': priced(PRICE_LIST, 60, 'List files in the BitAtlas vault'),
-  'GET /files/*/download-url': priced(PRICE_DOWNLOAD, 60, 'Get a presigned download URL for an encrypted file'),
-  'POST /files/*/renew': priced(PRICE_DOWNLOAD, 60, 'Renew the storage expiry of an x402 anonymous file by 30 days'),
+  'GET /files/*/download-url': {
+    ...priced(PRICE_DOWNLOAD, 60, 'Get a presigned download URL for an encrypted file (X-Access-Token header required)'),
+    extensions: declareDiscovery('GET', getDownloadUrl),
+  },
+  'POST /files/*/renew': {
+    ...priced(PRICE_DOWNLOAD, 60, 'Renew the storage expiry of an x402 anonymous file by 30 days (X-Access-Token header required)'),
+    extensions: declareDiscovery('POST', renewFile),
+  },
 };
