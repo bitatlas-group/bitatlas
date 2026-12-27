@@ -5,6 +5,7 @@ import { HTTPFacilitatorClient } from '@x402/core/server';
 import type { FacilitatorConfig } from '@x402/core/server';
 import { generateJwt } from '@coinbase/cdp-sdk/auth';
 import { x402Config, x402Routes } from '../config/x402';
+import { vaultBazaarExtension } from '../config/x402Discovery';
 import { logger } from '../services/logger';
 
 let x402Middleware: ((req: Request, res: Response, next: NextFunction) => Promise<void>) | null = null;
@@ -71,7 +72,8 @@ export async function initX402Middleware(): Promise<void> {
   const facilitatorClient = new HTTPFacilitatorClient(facilitatorConfig);
 
   const resourceServer = new x402ResourceServer(facilitatorClient)
-    .register(x402Config.network as any, new ExactEvmScheme());
+    .register(x402Config.network as any, new ExactEvmScheme())
+    .registerExtension(vaultBazaarExtension);
 
   // Sync with facilitator before creating middleware — hard failure if unreachable
   try {

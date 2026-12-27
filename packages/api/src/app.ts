@@ -14,6 +14,7 @@ import shareRoutes from './routes/share';
 import folderRoutes from './routes/folders';
 import keyRoutes from './routes/keys';
 import statusRoutes from './routes/status';
+import openapiRoutes from './routes/openapi';
 import adminStatsRoutes from './routes/adminStats';
 
 export const app = express();
@@ -56,6 +57,7 @@ app.use('/vault', authOrPay, x402AnonymousContext);
 
 // Routes
 app.use('/status', statusRoutes);
+app.use('/openapi.json', openapiRoutes);
 app.use('/auth', authRoutes);
 // Public share resolution — deliberately NOT behind the /vault auth-or-pay stack.
 app.use('/share', shareRoutes);
