@@ -5,13 +5,13 @@ BitAtlas supports the [x402 open payment standard](https://x402.org) for anonymo
 ## How It Works
 
 ```
-Agent → GET /vault/files (no auth header)
+Agent → POST /vault/files/upload-url (no auth header)
      ← 402 Payment Required + PAYMENT-REQUIRED header
-Agent → GET /vault/files + PAYMENT-SIGNATURE header (signed USDC tx)
+Agent → POST /vault/files/upload-url + PAYMENT-SIGNATURE header (signed USDC authorization)
      ← 200 OK + response data
 ```
 
-1. Send an HTTP request to any vault endpoint **without** an `Authorization` header
+1. Send an HTTP request to a priced endpoint below **without** an `Authorization` header
 2. BitAtlas responds with `402 Payment Required` and a `PAYMENT-REQUIRED` header containing payment instructions (base64-encoded JSON)
 3. Your agent signs a USDC payment on Base and resends the request with a `PAYMENT-SIGNATURE` header
 4. BitAtlas verifies the payment via the x402 facilitator, processes the request, and settles the payment on-chain
@@ -23,12 +23,13 @@ Agent → GET /vault/files + PAYMENT-SIGNATURE header (signed USDC tx)
 |---|---|---|
 | `POST /vault/files/upload-url` | Generate upload URL | $0.01 |
 | `POST /vault/files` | Register file | $0.01 |
-| `GET /vault/files` | List files | $0.001 |
 | `GET /vault/files/:id/download-url` | Get download URL | $0.005 |
 | `POST /vault/files/:id/renew` | Renew storage (+30 days) | $0.005 |
 | `DELETE /vault/files/:id` | Delete file | Free |
 
 Prices are flat per request. No hidden fees, no minimum spend.
+
+Listing files needs an account and API key. Anonymous files have no owner to list them by, so `GET /vault/files` returns an error to x402 callers. Keep the `id` and `accessToken` you get when you register a file.
 
 ## Storage Lifecycle
 
@@ -51,6 +52,7 @@ To extend storage by another 30 days, call the renewal endpoint (costs $0.005 US
 ```typescript
 await x402Fetch(`https://api.bitatlas.com/vault/files/${fileId}/renew`, {
   method: "POST",
+  headers: { "X-Access-Token": accessToken },
 });
 ```
 
@@ -61,28 +63,25 @@ Renewals stack on the existing expiry — renewing before expiry is cumulative. 
 ### Install
 
 ```bash
-npm install @x402/fetch @x402/evm
+npm install @x402/fetch @x402/evm viem
 ```
 
-### Use
+### Set Up a Paying Client
 
 ```typescript
-import { wrapFetch } from "@x402/fetch";
+import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { privateKeyToAccount } from "viem/accounts";
 
-// Your agent's wallet (private key — keep secure!)
-const evmScheme = new ExactEvmScheme(process.env.AGENT_WALLET_PRIVATE_KEY);
+// Your agent's wallet (keep this key secret)
+const account = privateKeyToAccount(process.env.AGENT_WALLET_PRIVATE_KEY as `0x${string}`);
 
-// Wrap the global fetch with x402 payment support
-const x402Fetch = wrapFetch(fetch, [evmScheme]);
-
-// List files — if 402, payment is handled automatically
-const response = await x402Fetch("https://api.bitatlas.com/vault/files");
-const data = await response.json();
-console.log(data);
+const x402Fetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }],
+});
 ```
 
-That's it. The `wrapFetch` wrapper intercepts 402 responses, signs the required USDC payment, and retries the request automatically.
+`x402Fetch` works like `fetch`. When a request returns 402, it signs the USDC payment and retries.
 
 ### Upload a File
 
@@ -119,6 +118,20 @@ const registerRes = await x402Fetch("https://api.bitatlas.com/vault/files", {
     authTag: "...",
   }),
 });
+const { id, accessToken, expiresAt } = await registerRes.json();
+```
+
+Save `accessToken` straight away. It is returned only once, and without it the file cannot be downloaded, renewed or deleted.
+
+### Download a File
+
+```typescript
+// Costs $0.005
+const downloadRes = await x402Fetch(`https://api.bitatlas.com/vault/files/${id}/download-url`, {
+  headers: { "X-Access-Token": accessToken },
+});
+const { downloadUrl, encryptionMetadata } = await downloadRes.json();
+const ciphertext = await (await fetch(downloadUrl)).arrayBuffer();
 ```
 
 ## Payment Details
@@ -132,11 +145,11 @@ const registerRes = await x402Fetch("https://api.bitatlas.com/vault/files", {
 ### What You Need
 
 - A crypto wallet with USDC on Base (e.g., Coinbase Wallet, MetaMask)
-- A small amount of ETH on Base for gas (~$0.01 covers hundreds of transactions)
+- No ETH: you sign an authorization, and the facilitator submits the transaction and pays the gas
 
 ### Facilitator
 
-The x402 facilitator verifies and settles payments on-chain. BitAtlas uses the public facilitator at `https://x402.org/facilitator`. The facilitator cannot move your funds beyond the payment you signed.
+The x402 facilitator verifies and settles payments on-chain. The facilitator cannot move your funds beyond the payment you signed.
 
 ## Two Access Paths
 
