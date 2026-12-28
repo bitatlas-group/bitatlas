@@ -40,6 +40,14 @@ function parseMasterKey(masterKeyHex) {
 // API Client
 // ---------------------------------------------------------------------------
 
+/** Why a payment was refused, e.g. insufficient_funds. A 402 carries it in a header, not the body. */
+function paymentError(res) {
+  const header = res.headers.get('payment-required');
+  if (res.status !== 402 || !header) return undefined;
+  const { error } = JSON.parse(Buffer.from(header, 'base64').toString());
+  return `Payment not accepted: ${error || 'unknown reason'}`;
+}
+
 /**
  * Build an x402 payment client wrapping the native fetch.
  * Returns an axios-compatible interface: { get, post, delete }.
@@ -54,9 +62,9 @@ function createX402Client(x402Fetch, baseUrl) {
       }
     }
 
-    const fetchOpts = { method: method.toUpperCase() };
+    const fetchOpts = { method: method.toUpperCase(), headers: { ...opts.headers } };
     if (opts.body !== undefined) {
-      fetchOpts.headers = { 'Content-Type': 'application/json' };
+      fetchOpts.headers['Content-Type'] = 'application/json';
       fetchOpts.body = JSON.stringify(opts.body);
     }
 
@@ -65,7 +73,7 @@ function createX402Client(x402Fetch, baseUrl) {
     if (!res.ok) {
       const errorData = await res.json().catch(() => ({}));
       const err = new Error(
-        errorData.error || errorData.message || `HTTP ${res.status}`
+        errorData.error || errorData.message || paymentError(res) || `HTTP ${res.status}`
       );
       err.response = { data: errorData, status: res.status };
       throw err;
@@ -82,6 +90,11 @@ function createX402Client(x402Fetch, baseUrl) {
   };
 }
 
+// Networks wallet mode will sign for: Base, and Base Sepolia for testing.
+const X402_NETWORKS = ['eip155:8453', 'eip155:84532'];
+// Never sign for more than $0.05 per request (USDC has 6 decimals). The highest price is $0.01.
+const X402_MAX_AMOUNT = 50000n;
+
 /**
  * Resolve an API client for the given credentials.
  * Priority: API key > wallet key > unauthenticated (status only).
@@ -96,10 +109,16 @@ function buildApiClient(apiKey, walletKey, apiUrl) {
 
   if (walletKey) {
     try {
-      const { wrapFetchWithPayment } = require('@x402/fetch');
+      const { wrapFetchWithPaymentFromConfig } = require('@x402/fetch');
       const { ExactEvmScheme } = require('@x402/evm/exact/client');
-      const evmScheme = new ExactEvmScheme(walletKey);
-      const x402Fetch = wrapFetchWithPayment(fetch, [evmScheme]);
+      const { privateKeyToAccount } = require('viem/accounts');
+      const scheme = new ExactEvmScheme(
+        privateKeyToAccount(walletKey.startsWith('0x') ? walletKey : `0x${walletKey}`)
+      );
+      const x402Fetch = wrapFetchWithPaymentFromConfig(fetch, {
+        schemes: X402_NETWORKS.map((network) => ({ network, client: scheme })),
+        policies: [(_version, options) => options.filter((o) => BigInt(o.amount) <= X402_MAX_AMOUNT)],
+      });
       console.error('[x402] Using wallet-based x402 payments for vault access');
       return createX402Client(x402Fetch, apiUrl);
     } catch (err) {
@@ -288,6 +307,21 @@ function ok(str) {
 // keys via request headers. creds fields fall back to env for self-hosting.
 // ---------------------------------------------------------------------------
 
+const ACCESS_TOKEN_SCHEMA = {
+  type: 'string',
+  description: 'The accessToken returned at upload. Required when paying with a wallet.',
+};
+
+// The API ties these to an account, so a wallet cannot use them.
+const ACCOUNT_ONLY_TOOLS = new Set([
+  'bitatlas_list_files',
+  'bitatlas_search',
+  'bitatlas_create_folder',
+  'bitatlas_share_file',
+  'bitatlas_list_shares',
+  'bitatlas_revoke_share',
+]);
+
 function buildServer(creds = {}) {
 const API_URL = creds.apiUrl || process.env.BITATLAS_API_URL || DEFAULT_API_URL;
 // Public web origin used to assemble share links. The decryption key is appended
@@ -297,10 +331,23 @@ const API_KEY = creds.apiKey || process.env.BITATLAS_API_KEY;
 const MASTER_KEY_HEX = creds.masterKey || process.env.BITATLAS_MASTER_KEY;
 const X402_WALLET_KEY = creds.walletKey || process.env.BITATLAS_WALLET_PRIVATE_KEY;
 const getMasterKey = () => parseMasterKey(MASTER_KEY_HEX);
+// Same priority as buildApiClient: an API key wins over a wallet.
+const WALLET_MODE = !API_KEY && Boolean(X402_WALLET_KEY);
+
+/** Request options for one file. Files uploaded in wallet mode are opened with their access token. */
+function fileOptions(args) {
+  if (!WALLET_MODE) return {};
+  if (!args.access_token) {
+    throw new Error(
+      'access_token is required when paying with a wallet. It was returned by bitatlas_upload_file.'
+    );
+  }
+  return { headers: { 'X-Access-Token': args.access_token } };
+}
 const api = buildApiClient(API_KEY, X402_WALLET_KEY, API_URL);
 
 const server = new Server(
-  { name: 'bitatlas-vault', version: '1.1.0' },
+  { name: 'bitatlas-vault', version: '1.1.1' },
   { capabilities: { tools: {} } }
 );
 
@@ -353,6 +400,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: 'object',
         properties: {
           file_id: { type: 'string', description: 'File UUID' },
+          access_token: ACCESS_TOKEN_SCHEMA,
         },
         required: ['file_id'],
       },
@@ -361,7 +409,9 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
       name: 'bitatlas_upload_file',
       description:
         'Read a local file, encrypt it client-side with AES-256-GCM, and upload it to the vault. ' +
-        'Requires BITATLAS_MASTER_KEY. Files over 100 MB are not supported via MCP.',
+        'Requires BITATLAS_MASTER_KEY. Files over 100 MB are not supported via MCP. ' +
+        'When paying with a wallet, the result includes an accessToken that is shown only once. ' +
+        'Without it the file cannot be downloaded or deleted.',
       inputSchema: {
         type: 'object',
         properties: {
@@ -384,6 +434,7 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         type: 'object',
         properties: {
           file_id: { type: 'string', description: 'File UUID to delete' },
+          access_token: ACCESS_TOKEN_SCHEMA,
         },
         required: ['file_id'],
       },
@@ -450,23 +501,31 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args = {} } = request.params;
 
   try {
+    if (WALLET_MODE && ACCOUNT_ONLY_TOOLS.has(name)) {
+      throw new Error(`${name} needs a BitAtlas account. Set BITATLAS_API_KEY to use it.`);
+    }
+
     // -----------------------------------------------------------------------
     // bitatlas_vault_status
     // -----------------------------------------------------------------------
     if (name === 'bitatlas_vault_status') {
       const statusRes = await axios.get(`${API_URL}/status`);
       let vaultInfo = null;
-      try {
-        const filesRes = await api.get('/vault/files');
-        const files = filesRes.data.files || [];
-        const totalBytes = files.reduce((sum, f) => sum + (Number(f.sizeBytes) || 0), 0);
-        vaultInfo = {
-          fileCount: files.length,
-          storageUsedBytes: totalBytes,
-          storageUsedMB: (totalBytes / 1048576).toFixed(2),
-        };
-      } catch {
-        vaultInfo = { note: 'Vault access unavailable (check auth config)' };
+      if (WALLET_MODE) {
+        vaultInfo = { note: 'Paying per request with a wallet. File counts need an account.' };
+      } else {
+        try {
+          const filesRes = await api.get('/vault/files');
+          const files = filesRes.data.files || [];
+          const totalBytes = files.reduce((sum, f) => sum + (Number(f.sizeBytes) || 0), 0);
+          vaultInfo = {
+            fileCount: files.length,
+            storageUsedBytes: totalBytes,
+            storageUsedMB: (totalBytes / 1048576).toFixed(2),
+          };
+        } catch {
+          vaultInfo = { note: 'Vault access unavailable (check auth config)' };
+        }
       }
 
       return ok(JSON.stringify({
@@ -512,11 +571,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     if (name === 'bitatlas_get_file') {
       if (!args.file_id) throw new Error('file_id is required');
       const masterKey = getMasterKey();
+      const options = fileOptions(args);
 
       // Fetch metadata and pre-signed download URL in parallel
       const [metaRes, urlRes] = await Promise.all([
-        api.get(`/vault/files/${args.file_id}`),
-        api.get(`/vault/files/${args.file_id}/download-url`),
+        api.get(`/vault/files/${args.file_id}`, options),
+        api.get(`/vault/files/${args.file_id}/download-url`, options),
       ]);
       const meta = metaRes.data;
       const downloadUrl = urlRes.data.downloadUrl;
@@ -568,6 +628,9 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // -----------------------------------------------------------------------
     if (name === 'bitatlas_upload_file') {
       if (!args.file_path) throw new Error('file_path is required');
+      if (WALLET_MODE && args.folder_id) {
+        throw new Error('Folders need a BitAtlas account. Leave out folder_id, or set BITATLAS_API_KEY.');
+      }
       const masterKey = getMasterKey();
 
       const filePath = path.resolve(args.file_path);
@@ -632,7 +695,12 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
         category: args.category || null,
         folderId: args.folder_id || null,
         expiresAt: created.expiresAt || null,
-        message: `"${fileName}" encrypted and uploaded successfully.`,
+        ...(created.accessToken ? { accessToken: created.accessToken } : {}),
+        message:
+          `"${fileName}" encrypted and uploaded successfully.` +
+          (created.accessToken
+            ? ' Save the id and accessToken now. The token is shown only once, and the file cannot be downloaded or deleted without it.'
+            : ''),
       }, null, 2));
     }
 
@@ -641,7 +709,7 @@ server.setRequestHandler(CallToolRequestSchema, async (request) => {
     // -----------------------------------------------------------------------
     if (name === 'bitatlas_delete_file') {
       if (!args.file_id) throw new Error('file_id is required');
-      await api.delete(`/vault/files/${args.file_id}`);
+      await api.delete(`/vault/files/${args.file_id}`, fileOptions(args));
       return ok(`File ${args.file_id} deleted successfully.`);
     }
 

@@ -66,7 +66,11 @@ Instead of an API key, agents can pay per request using a crypto wallet with USD
 }
 ```
 
-No signup. No API key. The agent pays per request in USDC and gets full vault access. Files include 30 days of storage and can be renewed.
+No signup and no API key. Your wallet pays per request, up to $0.05 each, and needs no ETH. Uploading a file costs $0.02 and downloading one costs $0.005. Use a separate wallet with a small balance.
+
+- **Save the `accessToken` returned by `bitatlas_upload_file`.** It is shown only once. Pass it as `access_token` to `bitatlas_get_file` and `bitatlas_delete_file`. Without it the file can't be recovered.
+- Files are kept for 30 days. To keep one longer, call [the renew endpoint](https://github.com/bitatlas-group/bitatlas/blob/main/docs/x402-payments.md#renewing-storage).
+- Listing, search, folders and share links need an account and API key.
 
 **Priority:** If both `BITATLAS_API_KEY` and `BITATLAS_WALLET_PRIVATE_KEY` are set, the API key is preferred (free within quota).
 
