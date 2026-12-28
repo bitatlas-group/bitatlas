@@ -1,3 +1,6 @@
+// Must come first: Express 4 ignores rejected async handlers, and Node exits on
+// an unhandled rejection. This passes them to errorHandler instead.
+import 'express-async-errors';
 import express from 'express';
 import helmet from 'helmet';
 import cors from 'cors';

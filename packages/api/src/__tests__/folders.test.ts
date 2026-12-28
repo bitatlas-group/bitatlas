@@ -73,9 +73,11 @@ import { app } from '../app';
 import { prisma } from '../db/client';
 import { redis } from '../services/redis';
 import {
+  mockApiKey,
   mockFolder,
   mockFile,
   makeAccessToken,
+  TEST_EMAIL,
   TEST_USER_ID,
   sessionPayload,
 } from './helpers';
@@ -402,5 +404,41 @@ describe('DELETE /folders/:id', () => {
 
     expect(res.status).toBe(404);
     expect(res.body.error).toBe('Folder not found');
+  });
+});
+
+// ────────────────────────────────────────────────
+// API key permissions
+// ────────────────────────────────────────────────
+
+describe('API key permissions on /folders', () => {
+  const withKey = { Authorization: `Bearer ba_${'e'.repeat(64)}` };
+
+  function allow(...permissions: string[]) {
+    vi.mocked(prisma.apiKey.findFirst).mockResolvedValue({
+      ...mockApiKey,
+      permissions,
+      user: { id: TEST_USER_ID, email: TEST_EMAIL },
+    } as never);
+    vi.mocked(prisma.apiKey.update).mockResolvedValue({} as never); // last-used timestamp
+  }
+
+  it('lets a read-only key list folders but not change them', async () => {
+    allow('read');
+    vi.mocked(prisma.folder.findMany).mockResolvedValue([]);
+
+    expect((await request(app).get('/folders').set(withKey)).status).toBe(200);
+    expect((await request(app).post('/folders').set(withKey).send({ name: 'New' })).status).toBe(403);
+    expect((await request(app).patch(`/folders/${FOLDER_ID}`).set(withKey).send({ name: 'New' })).status).toBe(403);
+    expect((await request(app).delete(`/folders/${FOLDER_ID}`).set(withKey)).status).toBe(403);
+    expect(vi.mocked(prisma.folder.create)).not.toHaveBeenCalled();
+    expect(vi.mocked(prisma.folder.delete)).not.toHaveBeenCalled();
+  });
+
+  it('lets a default read and write key create a folder', async () => {
+    allow('read', 'write');
+    vi.mocked(prisma.folder.create).mockResolvedValue(mockFolder as never);
+
+    expect((await request(app).post('/folders').set(withKey).send({ name: 'New' })).status).toBe(201);
   });
 });

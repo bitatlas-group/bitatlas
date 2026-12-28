@@ -357,6 +357,13 @@ describe('GET /vault/files', () => {
 // ────────────────────────────────────────────────
 
 describe('GET /vault/files/:id', () => {
+  it('returns 404 for a malformed id without querying the database', async () => {
+    vi.mocked(prisma.file.findFirst).mockClear();
+    const res = await request(app).get('/vault/files/not-a-uuid').set(authHeader());
+    expect(res.status).toBe(404);
+    expect(vi.mocked(prisma.file.findFirst)).not.toHaveBeenCalled();
+  });
+
   it('returns a single file record', async () => {
     vi.mocked(prisma.file.findFirst).mockResolvedValue(mockFile as typeof mockFile);
 

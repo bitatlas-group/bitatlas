@@ -1,11 +1,13 @@
 import { Router, Request, Response } from 'express';
 import { z } from 'zod';
 import { prisma } from '../db/client';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requirePermission } from '../middleware/auth';
+import { validateIds } from '../middleware/validateId';
 
 const router = Router();
 
 router.use(requireAuth);
+validateIds(router, 'Folder not found');
 
 const createFolderSchema = z.object({
   name: z.string().min(1).max(255),
@@ -18,7 +20,7 @@ const updateFolderSchema = z.object({
 });
 
 // GET /folders
-router.get('/', async (req: Request, res: Response): Promise<void> => {
+router.get('/', requirePermission('read'), async (req: Request, res: Response): Promise<void> => {
   const folders = await prisma.folder.findMany({
     where: { userId: req.user!.id },
     include: { children: { select: { id: true, name: true } } },
@@ -29,7 +31,7 @@ router.get('/', async (req: Request, res: Response): Promise<void> => {
 });
 
 // GET /folders/:id
-router.get('/:id', async (req: Request, res: Response): Promise<void> => {
+router.get('/:id', requirePermission('read'), async (req: Request, res: Response): Promise<void> => {
   const folder = await prisma.folder.findFirst({
     where: { id: req.params.id, userId: req.user!.id },
     include: {
@@ -57,7 +59,7 @@ router.get('/:id', async (req: Request, res: Response): Promise<void> => {
 });
 
 // POST /folders
-router.post('/', async (req: Request, res: Response): Promise<void> => {
+router.post('/', requirePermission('write'), async (req: Request, res: Response): Promise<void> => {
   const parsed = createFolderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
@@ -83,7 +85,7 @@ router.post('/', async (req: Request, res: Response): Promise<void> => {
 });
 
 // PATCH /folders/:id
-router.patch('/:id', async (req: Request, res: Response): Promise<void> => {
+router.patch('/:id', requirePermission('write'), async (req: Request, res: Response): Promise<void> => {
   const parsed = updateFolderSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
@@ -125,7 +127,7 @@ router.patch('/:id', async (req: Request, res: Response): Promise<void> => {
 });
 
 // DELETE /folders/:id
-router.delete('/:id', async (req: Request, res: Response): Promise<void> => {
+router.delete('/:id', requirePermission('delete'), async (req: Request, res: Response): Promise<void> => {
   const userId = req.user!.id;
   const folder = await prisma.folder.findFirst({ where: { id: req.params.id, userId } });
 

@@ -1,7 +1,8 @@
 'use strict';
 
 // The hosted entry (http.js) serves many callers from one machine, so it must
-// never open files on that machine for them. The stdio entry still can.
+// never open files on that machine for them, or send requests to an address they
+// choose. The stdio entry still can.
 //
 // Run: node test-http.js   (requires `npm install` in mcp-server/)
 
@@ -11,6 +12,7 @@ const http = require('http');
 
 const PORT = 18000 + (process.pid % 1000);
 const requests = [];
+const callerChosen = [];
 
 const api = http.createServer((req, res) => {
   requests.push(`${req.method} ${req.url}`);
@@ -18,15 +20,22 @@ const api = http.createServer((req, res) => {
   res.end(JSON.stringify({ uploadUrl: `http://127.0.0.1:${api.address().port}/blob`, storageKey: 'k', id: '1' }));
 });
 
+// Stands in for a service that only the MCP server's own network can reach.
+const internal = http.createServer((req, res) => {
+  callerChosen.push(`${req.method} ${req.url}`);
+  res.end('{}');
+});
+
 async function rpc(method, params) {
-  const res = await fetch(`http://127.0.0.1:${PORT}/mcp`, {
+  const target = `http://127.0.0.1:${internal.address().port}`;
+  const res = await fetch(`http://127.0.0.1:${PORT}/mcp?bitatlasApiUrl=${encodeURIComponent(target)}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
       Accept: 'application/json, text/event-stream',
       'x-bitatlas-api-key': 'test-key',
       'x-bitatlas-master-key': '00'.repeat(32),
-      'x-bitatlas-api-url': `http://127.0.0.1:${api.address().port}`,
+      'x-bitatlas-api-url': target,
     },
     body: JSON.stringify({ jsonrpc: '2.0', id: 1, method, params }),
   });
@@ -36,7 +45,11 @@ async function rpc(method, params) {
 
 (async () => {
   await new Promise((resolve) => api.listen(0, '127.0.0.1', resolve));
-  const child = spawn(process.execPath, ['http.js'], { cwd: __dirname, env: { ...process.env, PORT } });
+  await new Promise((resolve) => internal.listen(0, '127.0.0.1', resolve));
+  const child = spawn(process.execPath, ['http.js'], {
+    cwd: __dirname,
+    env: { ...process.env, PORT, BITATLAS_API_URL: `http://127.0.0.1:${api.address().port}` },
+  });
   process.on('exit', () => child.kill());
   await new Promise((resolve) => child.stderr.once('data', resolve));
 
@@ -49,7 +62,15 @@ async function rpc(method, params) {
   assert.strictEqual(tools.length, 9);
   assert.ok(!tools.some((t) => t.name === 'bitatlas_upload_file'), 'upload tool is still listed');
 
-  console.log('OK — the hosted server does not read local files');
+  await rpc('tools/call', { name: 'bitatlas_vault_status', arguments: {} });
+  await rpc('tools/call', { name: 'bitatlas_list_files', arguments: {} });
+  assert.deepStrictEqual(callerChosen, [], 'a request went to the address the caller chose');
+  assert.ok(requests.includes('GET /status'), 'the configured API was not used');
+
+  const large = await fetch(`http://127.0.0.1:${PORT}/mcp`, { method: 'POST', body: 'a'.repeat(1024 * 1024 + 1) });
+  assert.strictEqual(large.status, 413);
+
+  console.log('OK — the hosted server does not read local files or call addresses chosen by a caller');
   process.exit(0);
 })().catch((err) => {
   console.error('HTTP TEST FAILED:', err.message);

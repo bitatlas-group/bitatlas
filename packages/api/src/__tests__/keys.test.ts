@@ -359,3 +359,33 @@ describe('API key authentication', () => {
     expect(res.status).toBe(401);
   });
 });
+
+// ────────────────────────────────────────────────
+// API keys cannot manage API keys
+// ────────────────────────────────────────────────
+
+describe('API keys used on /keys', () => {
+  const withKey = { Authorization: `Bearer ba_${'d'.repeat(64)}` };
+
+  beforeEach(() => {
+    vi.mocked(prisma.apiKey.findFirst).mockResolvedValue({
+      ...mockApiKey,
+      permissions: ['read', 'write', 'delete'],
+      user: { id: TEST_USER_ID, email: TEST_EMAIL },
+    } as never);
+    vi.mocked(prisma.apiKey.update).mockResolvedValue({} as never); // last-used timestamp
+  });
+
+  it('cannot create a key', async () => {
+    const res = await request(app).post('/keys').set(withKey).send({ name: 'copy', permissions: ['read', 'write', 'delete'] });
+
+    expect(res.status).toBe(403);
+    expect(vi.mocked(prisma.apiKey.create)).not.toHaveBeenCalled();
+  });
+
+  it('cannot list or revoke keys', async () => {
+    expect((await request(app).get('/keys').set(withKey)).status).toBe(403);
+    expect((await request(app).delete(`/keys/${KEY_ID}`).set(withKey)).status).toBe(403);
+    expect(vi.mocked(prisma.apiKey.findMany)).not.toHaveBeenCalled();
+  });
+});
