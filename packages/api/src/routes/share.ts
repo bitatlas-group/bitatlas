@@ -3,6 +3,7 @@ import { prisma } from '../db/client';
 import { redis } from '../services/redis';
 import { generateDownloadUrl } from '../services/storage';
 import { shareResolveRateLimit } from '../middleware/rateLimit';
+import { validateIds } from '../middleware/validateId';
 import { getShareLimits } from '../config/shareLimits';
 
 /**
@@ -34,6 +35,7 @@ async function withinDailyEgress(ownerId: string, plan: string | null | undefine
  * page reads it client-side and decrypts in the browser.
  */
 const router = Router();
+validateIds(router, 'This share link does not exist');
 
 // Resolve presigned URLs to a tight window — long enough to start the download,
 // short enough that a leaked metadata response isn't a durable grant.

@@ -2,11 +2,15 @@ import { Router, Request, Response } from 'express';
 import crypto from 'crypto';
 import { z } from 'zod';
 import { prisma } from '../db/client';
-import { requireAuth } from '../middleware/auth';
+import { requireAuth, requireSession } from '../middleware/auth';
+import { validateIds } from '../middleware/validateId';
 
 const router = Router();
 
-router.use(requireAuth);
+// Signed-in users only. If an API key could manage keys, a read-only or expiring
+// key could create a permanent one with full access.
+router.use(requireAuth, requireSession);
+validateIds(router, 'API key not found');
 
 const createKeySchema = z.object({
   name: z.string().min(1).max(255).optional(),

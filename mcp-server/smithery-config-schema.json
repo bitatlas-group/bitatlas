@@ -14,20 +14,6 @@
       "title": "Master Encryption Key",
       "description": "Hex-encoded 256-bit master key (64 hex chars). Required for file upload and download. Derived from your password client-side — never sent to BitAtlas servers.",
       "x-from": { "header": "x-bitatlas-master-key" }
-    },
-    "bitatlasApiUrl": {
-      "type": "string",
-      "title": "API Base URL",
-      "default": "https://api.bitatlas.com",
-      "description": "Override only for self-hosted or staging.",
-      "x-from": { "header": "x-bitatlas-api-url" }
-    },
-    "bitatlasWebUrl": {
-      "type": "string",
-      "title": "Web Origin",
-      "default": "https://www.bitatlas.com",
-      "description": "Web origin used to build zero-knowledge share links.",
-      "x-from": { "header": "x-bitatlas-web-url" }
     }
   }
 }

@@ -23,24 +23,37 @@ const { buildServer } = require('./index.js');
 
 const PORT = process.env.PORT || 8000;
 
+// Tool calls are small, because uploads are off here.
+const MAX_BODY_BYTES = 1024 * 1024;
+
+/** Returns the request body, or null if it is over the limit. */
 async function readBody(req) {
-  let body = '';
-  for await (const chunk of req) body += chunk;
-  return body;
+  const chunks = [];
+  let size = 0;
+  // Keep the connection open on an early return, so the 413 can still be sent.
+  for await (const chunk of req.iterator({ destroyOnReturn: false })) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) return null;
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks).toString('utf8');
 }
 
 // Smithery's gateway passes per-connection config through transparently as
 // BOTH query params and headers. Read each field from either location (header
 // first) so the server works regardless of how the config schema is declared
 // or whether a client strips custom headers.
+//
+// The API and web addresses are deliberately not read from the request: this
+// server would then send requests to any address a caller names, including ones
+// only reachable from inside our network. Self-hosters set BITATLAS_API_URL and
+// BITATLAS_WEB_URL in the environment.
 function credsFromRequest(req) {
   const q = new URL(req.url, 'http://localhost').searchParams;
   const pick = (header, query) => req.headers[header] || q.get(query) || undefined;
   return {
     apiKey: pick('x-bitatlas-api-key', 'bitatlasApiKey'),
     masterKey: pick('x-bitatlas-master-key', 'bitatlasMasterKey'),
-    apiUrl: pick('x-bitatlas-api-url', 'bitatlasApiUrl'),
-    webUrl: pick('x-bitatlas-web-url', 'bitatlasWebUrl'),
     walletKey: pick('x-bitatlas-wallet-key', 'bitatlasWalletKey'),
   };
 }
@@ -74,6 +87,11 @@ const httpServer = http.createServer(async (req, res) => {
   try {
     await server.connect(transport);
     const body = req.method === 'POST' ? await readBody(req) : '';
+    if (body === null) {
+      res.writeHead(413, { 'Content-Type': 'application/json', Connection: 'close' });
+      res.end(JSON.stringify({ jsonrpc: '2.0', error: { code: -32600, message: 'Request too large' }, id: null }));
+      return;
+    }
     await transport.handleRequest(req, res, body ? JSON.parse(body) : undefined);
   } catch (err) {
     console.error('[http] request error:', err.message);

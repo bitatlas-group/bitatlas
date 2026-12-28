@@ -138,6 +138,15 @@ async function handleApiKeyAuth(
   }
 }
 
+/** Refuse API keys. Use after requireAuth on routes that manage the account itself. */
+export function requireSession(req: Request, res: Response, next: NextFunction): void {
+  if (req.user?.sessionId) {
+    next();
+    return;
+  }
+  res.status(403).json({ error: 'Sign in to manage API keys. An API key cannot do this.' });
+}
+
 export function requirePermission(permission: string) {
   return function (req: Request, res: Response, next: NextFunction): void {
     // JWT auth → full access (apiKeyPermissions not set)

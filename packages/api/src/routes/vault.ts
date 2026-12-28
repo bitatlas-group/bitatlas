@@ -7,6 +7,7 @@ import { requireAuth, requirePermission } from '../middleware/auth';
 import { uploadRateLimit } from '../middleware/rateLimit';
 import { generateUploadUrl, generateDownloadUrl, deleteObject } from '../services/storage';
 import { isX402Paid } from '../middleware/x402Auth';
+import { validateIds } from '../middleware/validateId';
 import { STORAGE_DAYS_INCLUDED } from '../config/x402';
 import { getShareLimits, EXPIRY_RANK } from '../config/shareLimits';
 
@@ -24,6 +25,7 @@ const router = Router();
 
 // All vault routes require auth (JWT, API key, or x402 anonymous context)
 router.use(requireAuth);
+validateIds(router, 'File not found');
 
 const VALID_CATEGORIES = ['identity', 'financial', 'legal', 'medical', 'digital'] as const;
 

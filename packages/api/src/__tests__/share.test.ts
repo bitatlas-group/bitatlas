@@ -260,6 +260,21 @@ describe('GET /share/:shareId', () => {
     expect(res.status).toBe(404);
   });
 
+  it('returns 404 for a malformed share id without querying the database', async () => {
+    vi.mocked(prisma.share.findUnique).mockClear();
+    for (const id of ['%00', 'a'.repeat(33), 'not%20an%20id']) {
+      expect((await request(app).get(`/share/${id}`)).status).toBe(404);
+    }
+    expect(vi.mocked(prisma.share.findUnique)).not.toHaveBeenCalled();
+  });
+
+  it('returns 500 instead of crashing when the database fails', async () => {
+    vi.mocked(prisma.share.findUnique).mockRejectedValueOnce(new Error('database error'));
+    const res = await request(app).get(`/share/${SHARE_ID}`);
+    expect(res.status).toBe(500);
+    expect(res.body.error).toBe('Internal server error');
+  });
+
   it('returns 404 when the underlying file was deleted', async () => {
     vi.mocked(prisma.share.findUnique).mockResolvedValue(
       makeShare({ file: { ...makeShare().file, deletedAt: new Date() } }) as never,
