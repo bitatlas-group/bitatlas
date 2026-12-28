@@ -1,8 +1,9 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
-import { keysApi, type ApiKeyRecord } from '@/lib/api';
+import { authApi, keysApi, type ApiKeyRecord } from '@/lib/api';
+import { derivePasswordKeys, unwrapMasterKeyHex } from '@/lib/crypto/accountKeys';
 import { Loader2, AlertCircle, X, Key, Plus, ShieldCheck, Trash2, Copy, Check } from 'lucide-react';
 import { Button } from '@/design-system/components/Button';
 import { Input } from '@/design-system/components/Input';
@@ -213,6 +214,112 @@ export default function SettingsPage() {
           </div>
         )}
       </section>
+
+      <MasterKeySection />
     </div>
+  );
+}
+
+/** Shows the master key as hex, for agents that need BITATLAS_MASTER_KEY. Decrypted here, never sent. */
+function MasterKeySection() {
+  const [password, setPassword] = useState('');
+  const [masterKey, setMasterKey] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  async function handleShow(e: FormEvent) {
+    e.preventDefault();
+    setBusy(true);
+    setError(null);
+    try {
+      const { loginSalt, kdfIterations, ...wrapped } = await authApi.masterKey();
+      const { wrappingKey } = await derivePasswordKeys(password, loginSalt, kdfIterations);
+      const hex = await unwrapMasterKeyHex(wrapped, wrappingKey).catch(() => {
+        throw new Error('That password is not correct.');
+      });
+      setMasterKey(hex);
+      setPassword('');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not show the master key');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function copy() {
+    if (!masterKey) return;
+    try {
+      await navigator.clipboard.writeText(masterKey);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 2000);
+    } catch {
+      setError('Copying is blocked in this browser. Select the key and copy it by hand.');
+    }
+  }
+
+  return (
+    <section className="mt-10">
+      <h2 className="text-[11px] font-semibold text-ink-400 uppercase tracking-[0.2em] mb-4">Master Key</h2>
+      <p className="text-[14px] text-ink-500 mb-6">
+        Agents need this key as <code className="font-mono">BITATLAS_MASTER_KEY</code> to encrypt and decrypt files.
+        Anyone who has it and can reach your files can read them all, so give it only to agents you trust.
+      </p>
+
+      <div className="bg-white border border-ink-100 rounded-2xl p-5 shadow-sm">
+        {masterKey ? (
+          <>
+            <div className="flex items-center gap-3">
+              <code
+                data-testid="master-key"
+                className="flex-1 bg-ink-25 border border-ink-100 text-ink-700 text-[12px] font-mono px-3 py-2 rounded-xl break-all"
+              >
+                {masterKey}
+              </code>
+              <Button
+                onClick={copy}
+                variant="primary"
+                size="md"
+                iconLeft={copied ? <Check size={14} /> : <Copy size={14} />}
+              >
+                {copied ? 'Copied' : 'Copy'}
+              </Button>
+            </div>
+            <button
+              onClick={() => setMasterKey(null)}
+              className="mt-3 text-[12px] text-brand-500 hover:text-brand-600 transition-colors"
+            >
+              Hide
+            </button>
+          </>
+        ) : (
+          <form onSubmit={handleShow}>
+            <label htmlFor="master-key-password" className="block font-semibold text-[14px] text-ink-900 mb-3">
+              Enter your password to show it
+            </label>
+            <div className="flex items-center gap-3">
+              <Input
+                id="master-key-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+                className="flex-1"
+              />
+              <Button
+                type="submit"
+                disabled={busy || !password}
+                variant="primary"
+                size="md"
+                iconLeft={busy ? <Loader2 size={14} className="animate-spin" /> : <Key size={14} />}
+              >
+                Show key
+              </Button>
+            </div>
+          </form>
+        )}
+        {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
+      </div>
+    </section>
   );
 }

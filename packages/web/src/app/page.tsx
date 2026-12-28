@@ -44,7 +44,7 @@ const PRICING_OPS = [
 
 const PRICING_FEATURES = [
   "30 days storage included per upload",
-  "E2E encrypted — we never see your data",
+  "E2E encrypted — we can't read your files",
   "USDC on Base (Coinbase L2)",
   "Works with any x402-compatible agent",
 ];
@@ -67,11 +67,11 @@ const FAQ = [
   },
   {
     q: "What is a secure MCP server?",
-    a: "An MCP (Model Context Protocol) server that gives an AI agent file access without exposing your data or your account. BitAtlas's MCP server uses scoped, revocable API keys and pre-derived keys, so an agent gets narrow access to a vault and never sees your password or the rest of your files.",
+    a: "An MCP (Model Context Protocol) server that gives an AI agent file access without exposing your data or your account. BitAtlas's MCP server uses revocable API keys that you can make read-only or time-limited, and an encryption key you copy from Settings. The agent never sees your password.",
   },
   {
     q: "Can the server read my files?",
-    a: "No. BitAtlas encrypts files in your browser with AES-256-GCM before upload. The server only ever stores ciphertext — it cannot read your file contents, and neither can anyone who compromises it.",
+    a: "No. BitAtlas encrypts files in your browser with AES-256-GCM before upload. The server only ever stores ciphertext — it cannot read your file contents, and it never receives your password.",
   },
   {
     q: "How do I give an AI agent scoped file access?",

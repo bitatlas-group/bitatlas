@@ -14,7 +14,7 @@ import { Loader2, AlertCircle } from 'lucide-react';
 export default function LoginPage() {
   const router = useRouter();
   const { login } = useAuth();
-  const { initMasterKey } = useCrypto();
+  const { setMasterKey } = useCrypto();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -26,8 +26,7 @@ export default function LoginPage() {
     setError(null);
     setLoading(true);
     try {
-      const { encryptionSalt } = await login(email, password);
-      await initMasterKey(password, encryptionSalt);
+      setMasterKey(await login(email, password));
       router.replace('/vault');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Login failed');

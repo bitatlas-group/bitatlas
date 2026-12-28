@@ -12,7 +12,7 @@ BitAtlas aims to be the secure "atlas" for your digital life, providing a founda
 
 ## ✨ Key Features
 
-- **🛡️ E2E Encryption (AES-256-GCM)**: All files are encrypted in the browser (or at the SDK level) before being uploaded. The server never sees your plaintext data or your encryption keys.
+- **🛡️ E2E Encryption (AES-256-GCM)**: All files are encrypted in the browser (or at the SDK level) before being uploaded. The server never sees your plaintext data, your password or your encryption keys. [How login works](docs/account-keys.md).
 - **🤖 Agent-Native (MCP Server)**: Built from the ground up to support AI agents via the Model Context Protocol (MCP). Let your agents safely search, read, and manage your vault.
 - **🔐 Personal Vault**: A dedicated space for your most critical documents—identity papers, property deeds, medical records, and digital assets.
 - **🇪🇺 European Data Sovereignty**: All infrastructure is hosted on European soil, subject to the world's strongest privacy regulations (GDPR).
@@ -41,7 +41,7 @@ To use BitAtlas with your AI agent, configure the MCP server:
       "args": ["-y", "@bitatlas/mcp-server"],
       "env": {
         "BITATLAS_API_KEY": "your-api-key",
-        "BITATLAS_MASTER_KEY": "your-derived-master-key"
+        "BITATLAS_MASTER_KEY": "your-master-key"
       }
     }
   }

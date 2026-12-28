@@ -10,25 +10,74 @@ import {
   signAccessToken,
   signRefreshToken,
   requireAuth,
+  requireSession,
 } from '../middleware/auth';
 import { authRateLimit } from '../middleware/rateLimit';
 import { config } from '../config';
 
 const router = Router();
 
-const registerSchema = z.object({
-  email: z.string().email().max(255),
-  password: z.string().min(12).max(128),
+/** What the browser derives from the password, and the master key it encrypted. */
+const accountKeysSchema = z.object({
+  loginSalt: z.string().regex(/^[0-9a-f]{64}$/),
+  kdfIterations: z.number().int().min(600_000).max(5_000_000),
+  loginKey: z.string().regex(/^[0-9a-f]{64}$/),
+  wrappedMasterKey: z.string().regex(/^[A-Za-z0-9+/]{64}$/), // 32-byte key + 16-byte GCM tag
+  wrappedMasterKeyIv: z.string().regex(/^[A-Za-z0-9+/]{16}$/), // 12 bytes
 });
 
-const loginSchema = z.object({
-  email: z.string().email(),
+const emailSchema = z.object({ email: z.string().email().max(255) });
+const registerSchema = emailSchema.merge(accountKeysSchema);
+const loginSchema = emailSchema.extend({ loginKey: accountKeysSchema.shape.loginKey });
+const upgradeSchema = emailSchema.extend({
   password: z.string().min(1),
+  upgrade: accountKeysSchema,
+  /** The browser opened one of the file keys we sent, so its master key is right. */
+  keyConfirmed: z.boolean().default(false),
 });
 
 const refreshSchema = z.object({
   refreshToken: z.string().min(1),
 });
+
+const BCRYPT_ROUNDS = 12;
+/** bcrypt ignores everything after this many bytes. */
+const BCRYPT_MAX_BYTES = 72;
+/** Hash of a discarded random value. Comparing against it when there is no account
+ * takes as long as a wrong password. */
+const DUMMY_HASH = '$2a$12$CXPknPRJVu94MMrSeEkr0uBHpF2FEW2aEHhWYF33ySJXn2jWMY/c.';
+
+/** Sent to pages loaded before this version, which still post the bare password. */
+const RELOAD = {
+  error: 'Page out of date',
+  message: 'BitAtlas has been updated. Reload this page and try again.',
+};
+
+async function startSession(user: { id: string; email: string }) {
+  const sessionId = uuidv4();
+  const accessToken = signAccessToken(user.id, user.email, sessionId);
+  const refreshToken = signRefreshToken(user.id, sessionId);
+
+  // Both live as long as the refresh token: 7 days
+  await redis.setex(
+    sessionKey(user.id, sessionId),
+    7 * 24 * 60 * 60,
+    JSON.stringify({ userId: user.id, createdAt: Date.now() })
+  );
+  await redis.setex(
+    refreshTokenKey(refreshToken),
+    7 * 24 * 60 * 60,
+    JSON.stringify({ userId: user.id, sessionId })
+  );
+
+  return { accessToken, refreshToken };
+}
+
+/** The columns for a version 2 account. */
+async function accountKeyColumns(keys: z.infer<typeof accountKeysSchema>) {
+  const { loginKey, ...columns } = keys;
+  return { ...columns, authVersion: 2, loginKeyHash: await bcrypt.hash(loginKey, BCRYPT_ROUNDS) };
+}
 
 // POST /auth/register
 router.post('/register', authRateLimit, async (req: Request, res: Response): Promise<void> => {
@@ -39,13 +88,18 @@ router.post('/register', authRateLimit, async (req: Request, res: Response): Pro
     return;
   }
 
+  if (req.body.password !== undefined) {
+    res.status(400).json(RELOAD);
+    return;
+  }
+
   const parsed = registerSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
     return;
   }
 
-  const { email, password } = parsed.data;
+  const { email, ...keys } = parsed.data;
 
   const existing = await prisma.user.findUnique({ where: { email: email.toLowerCase() } });
   if (existing) {
@@ -54,99 +108,114 @@ router.post('/register', authRateLimit, async (req: Request, res: Response): Pro
     return;
   }
 
-  const passwordHash = await bcrypt.hash(password, 12);
-  const encryptionSalt = crypto.randomBytes(32).toString('hex');
-
   const user = await prisma.user.create({
-    data: {
-      email: email.toLowerCase(),
-      passwordHash,
-      encryptionSalt,
-    },
-    select: { id: true, email: true, encryptionSalt: true, plan: true, createdAt: true },
+    data: { email: email.toLowerCase(), ...(await accountKeyColumns(keys)) },
+    select: { id: true, email: true, plan: true, createdAt: true },
   });
 
-  const sessionId = uuidv4();
-  const accessToken = signAccessToken(user.id, user.email, sessionId);
-  const refreshToken = signRefreshToken(user.id, sessionId);
-
-  // Store session in Redis (TTL = refresh token expiry: 7 days)
-  await redis.setex(
-    sessionKey(user.id, sessionId),
-    7 * 24 * 60 * 60,
-    JSON.stringify({ userId: user.id, createdAt: Date.now() })
-  );
-
-  // Store refresh token
-  await redis.setex(
-    refreshTokenKey(refreshToken),
-    7 * 24 * 60 * 60,
-    JSON.stringify({ userId: user.id, sessionId })
-  );
-
-  res.status(201).json({
-    user: {
-      id: user.id,
-      email: user.email,
-      plan: user.plan,
-      createdAt: user.createdAt,
-    },
-    encryptionSalt: user.encryptionSalt,
-    accessToken,
-    refreshToken,
-  });
+  res.status(201).json({ user, ...(await startSession(user)) });
 });
 
-// POST /auth/login
-router.post('/login', authRateLimit, async (req: Request, res: Response): Promise<void> => {
-  const parsed = loginSchema.safeParse(req.body);
+// POST /auth/prelogin — what the browser needs to derive its login key
+router.post('/prelogin', async (req: Request, res: Response): Promise<void> => {
+  const parsed = emailSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
     return;
   }
 
-  const { email, password } = parsed.data;
+  const email = parsed.data.email.toLowerCase();
+  const user = await prisma.user.findUnique({
+    where: { email },
+    select: { authVersion: true, encryptionSalt: true, loginSalt: true, kdfIterations: true },
+  });
+
+  if (user?.authVersion === 1) {
+    res.json({ authVersion: 1, encryptionSalt: user.encryptionSalt });
+    return;
+  }
+
+  res.json({
+    authVersion: 2,
+    // Unknown emails get a stable made-up salt, so they look like real accounts.
+    loginSalt: user?.loginSalt
+      ?? crypto.createHmac('sha256', config.JWT_SECRET).update(`prelogin:${email}`).digest('hex'),
+    kdfIterations: user?.kdfIterations ?? 600_000,
+  });
+});
+
+// POST /auth/login — with a login key, or once with the password to upgrade a version 1 account
+router.post('/login', authRateLimit, async (req: Request, res: Response): Promise<void> => {
+  if (req.body.password !== undefined && req.body.upgrade === undefined) {
+    res.status(400).json(RELOAD);
+    return;
+  }
+
+  const upgrading = req.body.upgrade !== undefined;
+  const parsed = (upgrading ? upgradeSchema : loginSchema).safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
+    return;
+  }
 
   const user = await prisma.user.findUnique({
-    where: { email: email.toLowerCase() },
+    where: { email: parsed.data.email.toLowerCase() },
     select: {
       id: true,
       email: true,
+      authVersion: true,
       passwordHash: true,
-      encryptionSalt: true,
+      loginKeyHash: true,
+      wrappedMasterKey: true,
+      wrappedMasterKeyIv: true,
       plan: true,
       storageUsedBytes: true,
       storageLimitBytes: true,
+      createdAt: true,
     },
   });
 
-  // Always run bcrypt compare to prevent timing attacks
-  const dummyHash = '$2b$12$invalidhashfortimingprotectionxxx';
-  const passwordMatch = await bcrypt.compare(
-    password,
-    user?.passwordHash ?? dummyHash
-  );
+  // Each account version accepts only its own kind of secret.
+  const [secret, hash] = 'upgrade' in parsed.data
+    ? [parsed.data.password, user?.authVersion === 1 ? user.passwordHash : null]
+    : [parsed.data.loginKey, user?.authVersion === 2 ? user.loginKeyHash : null];
 
-  if (!user || !passwordMatch) {
+  // Always run bcrypt compare to prevent timing attacks
+  const matches = await bcrypt.compare(secret, hash ?? DUMMY_HASH);
+  if (!user || !hash || !matches) {
     res.status(401).json({ error: 'Invalid email or password' });
     return;
   }
 
-  const sessionId = uuidv4();
-  const accessToken = signAccessToken(user.id, user.email, sessionId);
-  const refreshToken = signRefreshToken(user.id, sessionId);
+  let { wrappedMasterKey, wrappedMasterKeyIv } = user;
+  if ('upgrade' in parsed.data) {
+    // bcrypt can't tell if the end of a long password was mistyped. Upgrading then
+    // would save the wrong master key and lose the files, so have the browser
+    // prove that its key opens one of them first.
+    if (Buffer.byteLength(parsed.data.password) >= BCRYPT_MAX_BYTES && !parsed.data.keyConfirmed) {
+      const confirmWith = await prisma.file.findMany({
+        where: { userId: user.id, deletedAt: null },
+        select: { ownerEncryptedKey: true, ownerIv: true },
+        orderBy: { createdAt: 'asc' },
+        take: 50,
+      });
+      if (confirmWith.length > 0) {
+        res.json({ confirmWith });
+        return;
+      }
+    }
 
-  await redis.setex(
-    sessionKey(user.id, sessionId),
-    7 * 24 * 60 * 60,
-    JSON.stringify({ userId: user.id, createdAt: Date.now() })
-  );
-
-  await redis.setex(
-    refreshTokenKey(refreshToken),
-    7 * 24 * 60 * 60,
-    JSON.stringify({ userId: user.id, sessionId })
-  );
+    const { count } = await prisma.user.updateMany({
+      where: { id: user.id, authVersion: 1 },
+      data: await accountKeyColumns(parsed.data.upgrade),
+    });
+    if (count === 0) {
+      // Another tab or device upgraded it first, with different keys.
+      res.status(409).json({ error: 'Your account was just updated. Please sign in again.' });
+      return;
+    }
+    ({ wrappedMasterKey, wrappedMasterKeyIv } = parsed.data.upgrade);
+  }
 
   res.json({
     user: {
@@ -155,11 +224,28 @@ router.post('/login', authRateLimit, async (req: Request, res: Response): Promis
       plan: user.plan,
       storageUsedBytes: user.storageUsedBytes.toString(),
       storageLimitBytes: user.storageLimitBytes.toString(),
+      createdAt: user.createdAt,
     },
-    encryptionSalt: user.encryptionSalt,
-    accessToken,
-    refreshToken,
+    wrappedMasterKey,
+    wrappedMasterKeyIv,
+    ...(await startSession(user)),
   });
+});
+
+// GET /auth/master-key — the encrypted master key, for showing it in Settings
+router.get('/master-key', requireAuth, requireSession, async (req: Request, res: Response): Promise<void> => {
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { authVersion: true, loginSalt: true, kdfIterations: true, wrappedMasterKey: true, wrappedMasterKeyIv: true },
+  });
+
+  if (user?.authVersion !== 2) {
+    res.status(409).json({ error: 'Sign out and sign in again first, so your account can be updated.' });
+    return;
+  }
+
+  const { authVersion: _authVersion, ...keys } = user;
+  res.json(keys);
 });
 
 // POST /auth/refresh

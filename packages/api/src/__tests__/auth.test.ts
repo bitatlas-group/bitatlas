@@ -17,6 +17,7 @@ vi.mock('../db/client', () => ({
       findUnique: vi.fn(),
       create: vi.fn(),
       update: vi.fn(),
+      updateMany: vi.fn(),
     },
     file: {
       findMany: vi.fn(),
@@ -92,7 +93,9 @@ import { prisma } from '../db/client';
 import { redis } from '../services/redis';
 import bcrypt from 'bcryptjs';
 import {
+  accountKeys,
   mockUser,
+  mockUserV2,
   makeAccessToken,
   makeRefreshToken,
   TEST_USER_ID,
@@ -106,81 +109,111 @@ import {
 // ────────────────────────────────────────────────
 
 describe('POST /auth/register', () => {
+  const body = { email: 'New@Example.com', ...accountKeys };
+
   beforeEach(() => {
     vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
     vi.mocked(prisma.user.create).mockResolvedValue({
-      ...mockUser,
-      id: TEST_USER_ID,
-      email: TEST_EMAIL,
-      plan: 'free',
-      encryptionSalt: 'abc123encryptionsalt',
-      createdAt: mockUser.createdAt,
-    } as typeof mockUser);
+      id: TEST_USER_ID, email: TEST_EMAIL, plan: 'free', createdAt: mockUser.createdAt,
+    } as never);
     vi.mocked(redis.setex).mockResolvedValue('OK');
   });
 
-  it('creates a user and returns tokens + encryptionSalt', async () => {
-    const res = await request(app)
-      .post('/auth/register')
-      .send({ email: 'new@example.com', password: 'strongpassword123' });
+  it('creates a version 2 account and returns a session', async () => {
+    const res = await request(app).post('/auth/register').send(body);
 
     expect(res.status).toBe(201);
     expect(res.body).toMatchObject({
-      user: {
-        email: TEST_EMAIL,
-        plan: 'free',
-      },
-      encryptionSalt: expect.any(String),
       accessToken: expect.any(String),
       refreshToken: expect.any(String),
     });
-    expect(res.body.user.passwordHash).toBeUndefined();
+    expect(vi.mocked(redis.setex)).toHaveBeenCalledTimes(2); // session + refresh token
   });
 
-  it('stores two Redis entries (session + refresh token)', async () => {
-    await request(app)
-      .post('/auth/register')
-      .send({ email: 'new@example.com', password: 'strongpassword123' });
+  it('stores a hash of the login key, never the key itself', async () => {
+    await request(app).post('/auth/register').send(body);
 
-    expect(vi.mocked(redis.setex)).toHaveBeenCalledTimes(2);
+    const { data } = vi.mocked(prisma.user.create).mock.calls[0][0];
+    expect(data).toEqual({
+      email: 'new@example.com',
+      authVersion: 2,
+      loginSalt: accountKeys.loginSalt,
+      kdfIterations: 600_000,
+      loginKeyHash: '$2b$12$mockedhashvalue',
+      wrappedMasterKey: accountKeys.wrappedMasterKey,
+      wrappedMasterKeyIv: accountKeys.wrappedMasterKeyIv,
+    });
+  });
+
+  it('refuses a password, even next to valid keys', async () => {
+    const res = await request(app).post('/auth/register').send({ ...body, password: 'strongpassword123' });
+
+    expect(res.status).toBe(400);
+    expect(res.body.message).toContain('Reload');
+    expect(vi.mocked(prisma.user.create)).not.toHaveBeenCalled();
   });
 
   it('returns 409 for duplicate email', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser as typeof mockUser);
-
-    const res = await request(app)
-      .post('/auth/register')
-      .send({ email: 'existing@example.com', password: 'strongpassword123' });
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUserV2);
+    const res = await request(app).post('/auth/register').send(body);
 
     expect(res.status).toBe(409);
     expect(res.body.error).toBe('Registration failed');
   });
 
-  it('returns 400 for password shorter than 12 characters', async () => {
-    const res = await request(app)
-      .post('/auth/register')
-      .send({ email: 'new@example.com', password: 'short' });
+  it.each([
+    ['email', 'not-an-email'],
+    ['email', undefined],
+    ['loginSalt', 'short'],
+    ['loginKey', 'B2'.repeat(32)],
+    ['wrappedMasterKey', undefined],
+    ['wrappedMasterKeyIv', 'D'.repeat(15)],
+    ['kdfIterations', 599_999],
+    ['kdfIterations', 5_000_001],
+  ])('returns 400 for a bad %s (%s)', async (field, value) => {
+    const res = await request(app).post('/auth/register').send({ ...body, [field]: value });
 
     expect(res.status).toBe(400);
-    expect(res.body.error).toBe('Validation failed');
-    expect(res.body.details.password).toBeDefined();
+    expect(res.body.details[field]).toBeDefined();
+    expect(vi.mocked(prisma.user.create)).not.toHaveBeenCalled();
+  });
+});
+
+// ────────────────────────────────────────────────
+// POST /auth/prelogin
+// ────────────────────────────────────────────────
+
+describe('POST /auth/prelogin', () => {
+  const prelogin = (email: string) => request(app).post('/auth/prelogin').send({ email });
+
+  it('returns the salt and rounds of a version 2 account, and nothing else', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUserV2);
+    const res = await prelogin(TEST_EMAIL);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ authVersion: 2, loginSalt: accountKeys.loginSalt, kdfIterations: 600_000 });
   });
 
-  it('returns 400 for invalid email format', async () => {
-    const res = await request(app)
-      .post('/auth/register')
-      .send({ email: 'not-an-email', password: 'strongpassword123' });
+  it('returns the old salt of a version 1 account', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser);
+    const res = await prelogin(TEST_EMAIL);
 
-    expect(res.status).toBe(400);
-    expect(res.body.details.email).toBeDefined();
+    expect(res.body).toEqual({ authVersion: 1, encryptionSalt: 'abc123encryptionsalt' });
   });
 
-  it('returns 400 when email is missing', async () => {
-    const res = await request(app)
-      .post('/auth/register')
-      .send({ password: 'strongpassword123' });
+  it('answers for an unknown email as if it were an account, the same way every time', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
+    const first = await prelogin('nobody@example.com');
+    const again = await prelogin('Nobody@example.com');
+    const other = await prelogin('somebody@example.com');
 
-    expect(res.status).toBe(400);
+    expect(first.body).toEqual({
+      authVersion: 2,
+      loginSalt: expect.stringMatching(/^[0-9a-f]{64}$/),
+      kdfIterations: 600_000,
+    });
+    expect(again.body).toEqual(first.body);
+    expect(other.body.loginSalt).not.toBe(first.body.loginSalt);
   });
 });
 
@@ -189,74 +222,164 @@ describe('POST /auth/register', () => {
 // ────────────────────────────────────────────────
 
 describe('POST /auth/login', () => {
+  const loginBody = { email: TEST_EMAIL, loginKey: accountKeys.loginKey };
+
   beforeEach(() => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser as typeof mockUser);
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUserV2);
     vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
     vi.mocked(redis.setex).mockResolvedValue('OK');
   });
 
-  it('returns tokens and encryptionSalt for valid credentials', async () => {
-    const res = await request(app)
-      .post('/auth/login')
-      .send({ email: TEST_EMAIL, password: 'correctpassword' });
+  it('returns a session and the encrypted master key', async () => {
+    const res = await request(app).post('/auth/login').send(loginBody);
 
     expect(res.status).toBe(200);
     expect(res.body).toMatchObject({
-      user: {
-        id: TEST_USER_ID,
-        email: TEST_EMAIL,
-        plan: 'free',
-        storageUsedBytes: '0',
-        storageLimitBytes: '1073741824',
-      },
-      encryptionSalt: 'abc123encryptionsalt',
+      user: { id: TEST_USER_ID, email: TEST_EMAIL, plan: 'free', storageUsedBytes: '0' },
+      wrappedMasterKey: accountKeys.wrappedMasterKey,
+      wrappedMasterKeyIv: accountKeys.wrappedMasterKeyIv,
       accessToken: expect.any(String),
       refreshToken: expect.any(String),
     });
+    expect(JSON.stringify(res.body)).not.toContain('Hash');
+    expect(vi.mocked(bcrypt.compare)).toHaveBeenCalledWith(accountKeys.loginKey, mockUserV2.loginKeyHash);
   });
 
-  it('returns 401 for wrong password', async () => {
+  it('returns 401 for a wrong login key', async () => {
     vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
-
-    const res = await request(app)
-      .post('/auth/login')
-      .send({ email: TEST_EMAIL, password: 'wrongpassword' });
+    const res = await request(app).post('/auth/login').send(loginBody);
 
     expect(res.status).toBe(401);
     expect(res.body.error).toBe('Invalid email or password');
   });
 
-  it('returns 401 for unknown email', async () => {
+  it('does the same work for an unknown email', async () => {
     vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
-    vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
-
-    const res = await request(app)
-      .post('/auth/login')
-      .send({ email: 'nobody@example.com', password: 'somepassword' });
+    const res = await request(app).post('/auth/login').send(loginBody);
 
     expect(res.status).toBe(401);
-    expect(res.body.error).toBe('Invalid email or password');
-  });
-
-  it('always calls bcrypt.compare even for unknown users (timing safety)', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue(null);
-    vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
-
-    await request(app)
-      .post('/auth/login')
-      .send({ email: 'nobody@example.com', password: 'somepassword' });
-
-    // bcrypt.compare must be called regardless (timing attack prevention)
     expect(vi.mocked(bcrypt.compare)).toHaveBeenCalledTimes(1);
+    // bcrypt returns early unless the hash is well-formed
+    expect(vi.mocked(bcrypt.compare).mock.calls[0][1]).toMatch(/^\$2[aby]\$12\$[./A-Za-z0-9]{53}$/);
   });
 
-  it('returns 400 when password is missing', async () => {
-    const res = await request(app)
-      .post('/auth/login')
-      .send({ email: TEST_EMAIL });
+  it('tells a page from before the update to reload', async () => {
+    const res = await request(app).post('/auth/login').send({ email: TEST_EMAIL, password: 'correctpassword' });
 
     expect(res.status).toBe(400);
-    expect(res.body.details.password).toBeDefined();
+    expect(res.body.message).toContain('Reload');
+    expect(vi.mocked(bcrypt.compare)).not.toHaveBeenCalled();
+  });
+
+  it('returns 400 when the login key is missing', async () => {
+    const res = await request(app).post('/auth/login').send({ email: TEST_EMAIL });
+
+    expect(res.status).toBe(400);
+    expect(res.body.details.loginKey).toBeDefined();
+  });
+
+  it('refuses a login key for a version 1 account', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser);
+    const res = await request(app).post('/auth/login').send(loginBody);
+
+    expect(res.status).toBe(401);
+  });
+});
+
+describe('POST /auth/login — upgrading a version 1 account', () => {
+  const upgradeBody = { email: TEST_EMAIL, password: 'correctpassword', upgrade: accountKeys };
+
+  beforeEach(() => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue(mockUser);
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 1 });
+    vi.mocked(bcrypt.compare).mockResolvedValue(true as never);
+    vi.mocked(redis.setex).mockResolvedValue('OK');
+  });
+
+  it('checks the password, then saves the new keys and starts a session', async () => {
+    const res = await request(app).post('/auth/login').send(upgradeBody);
+
+    expect(res.status).toBe(200);
+    expect(res.body.wrappedMasterKey).toBe(accountKeys.wrappedMasterKey);
+    expect(vi.mocked(bcrypt.compare)).toHaveBeenCalledWith('correctpassword', mockUser.passwordHash);
+    // The old hash and salt are left alone, so the previous release still works.
+    expect(vi.mocked(prisma.user.updateMany)).toHaveBeenCalledWith({
+      where: { id: TEST_USER_ID, authVersion: 1 },
+      data: {
+        authVersion: 2,
+        loginSalt: accountKeys.loginSalt,
+        kdfIterations: 600_000,
+        loginKeyHash: '$2b$12$mockedhashvalue',
+        wrappedMasterKey: accountKeys.wrappedMasterKey,
+        wrappedMasterKeyIv: accountKeys.wrappedMasterKeyIv,
+      },
+    });
+  });
+
+  it('changes nothing when the password is wrong', async () => {
+    vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
+    const res = await request(app).post('/auth/login').send(upgradeBody);
+
+    expect(res.status).toBe(401);
+    expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
+  });
+
+  it('changes nothing when the new keys are incomplete', async () => {
+    const res = await request(app)
+      .post('/auth/login')
+      .send({ ...upgradeBody, upgrade: { ...accountKeys, wrappedMasterKey: undefined } });
+
+    expect(res.status).toBe(400);
+    expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
+  });
+
+  it('refuses the password of an account that is already version 2', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ ...mockUserV2, passwordHash: mockUser.passwordHash });
+    const res = await request(app).post('/auth/login').send(upgradeBody);
+
+    expect(res.status).toBe(401);
+    expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
+  });
+
+  describe('with a password longer than bcrypt can check', () => {
+    const longBody = { ...upgradeBody, password: 'x'.repeat(72) };
+    const fileKey = { ownerEncryptedKey: 'a2V5', ownerIv: 'aXY=' };
+
+    it('asks the browser to prove its key first, and changes nothing', async () => {
+      vi.mocked(prisma.file.findMany).mockResolvedValue([fileKey] as never);
+      const res = await request(app).post('/auth/login').send(longBody);
+
+      expect(res.body).toEqual({ confirmWith: [fileKey] });
+      expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
+      expect(vi.mocked(redis.setex)).not.toHaveBeenCalled();
+    });
+
+    it('upgrades once the key is confirmed, or when there are no files to lose', async () => {
+      vi.mocked(prisma.file.findMany).mockResolvedValue([fileKey] as never);
+      const confirmed = await request(app).post('/auth/login').send({ ...longBody, keyConfirmed: true });
+      expect(confirmed.body.accessToken).toBeDefined();
+
+      vi.mocked(prisma.file.findMany).mockResolvedValue([]);
+      const empty = await request(app).post('/auth/login').send(longBody);
+      expect(empty.body.accessToken).toBeDefined();
+    });
+
+    it('sends no file keys when the password is wrong', async () => {
+      vi.mocked(bcrypt.compare).mockResolvedValue(false as never);
+      const res = await request(app).post('/auth/login').send(longBody);
+
+      expect(res.status).toBe(401);
+      expect(vi.mocked(prisma.file.findMany)).not.toHaveBeenCalled();
+    });
+  });
+
+  it('returns 409 without a session when another device upgraded first', async () => {
+    vi.mocked(prisma.user.updateMany).mockResolvedValue({ count: 0 });
+    const res = await request(app).post('/auth/login').send(upgradeBody);
+
+    expect(res.status).toBe(409);
+    expect(res.body.accessToken).toBeUndefined();
+    expect(vi.mocked(redis.setex)).not.toHaveBeenCalled();
   });
 });
 
@@ -436,5 +559,42 @@ describe('GET /auth/me', () => {
 
     expect(res.status).toBe(404);
     expect(res.body.error).toBe('User not found');
+  });
+});
+
+// ────────────────────────────────────────────────
+// GET /auth/master-key
+// ────────────────────────────────────────────────
+
+describe('GET /auth/master-key', () => {
+  beforeEach(() => {
+    vi.mocked(redis.get).mockResolvedValue(sessionPayload());
+  });
+
+  it('returns the encrypted master key to a signed-in user', async () => {
+    const { loginSalt, kdfIterations, wrappedMasterKey, wrappedMasterKeyIv } = mockUserV2;
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({
+      authVersion: 2, loginSalt, kdfIterations, wrappedMasterKey, wrappedMasterKeyIv,
+    } as never);
+    const res = await request(app).get('/auth/master-key').set('Authorization', `Bearer ${makeAccessToken()}`);
+
+    expect(res.status).toBe(200);
+    expect(res.body).toEqual({ loginSalt, kdfIterations, wrappedMasterKey, wrappedMasterKeyIv });
+  });
+
+  it('refuses API keys', async () => {
+    vi.mocked(prisma.apiKey.findFirst).mockResolvedValue({
+      id: 'k', permissions: ['read', 'write', 'delete'], user: { id: TEST_USER_ID, email: TEST_EMAIL },
+    } as never);
+    vi.mocked(prisma.apiKey.update).mockResolvedValue({} as never);
+    const res = await request(app).get('/auth/master-key').set('Authorization', `Bearer ba_${'a'.repeat(64)}`);
+
+    expect(res.status).toBe(403);
+  });
+
+  it('returns 409 for a version 1 account and 401 without a session', async () => {
+    vi.mocked(prisma.user.findUnique).mockResolvedValue({ authVersion: 1 } as never);
+    expect((await request(app).get('/auth/master-key').set('Authorization', `Bearer ${makeAccessToken()}`)).status).toBe(409);
+    expect((await request(app).get('/auth/master-key')).status).toBe(401);
   });
 });

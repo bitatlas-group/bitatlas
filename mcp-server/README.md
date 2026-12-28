@@ -40,7 +40,7 @@ Add this to your MCP settings:
       "args": ["-y", "@bitatlas/mcp-server"],
       "env": {
         "BITATLAS_API_KEY": "your-api-key",
-        "BITATLAS_MASTER_KEY": "your-derived-master-key"
+        "BITATLAS_MASTER_KEY": "your-master-key"
       }
     }
   }
@@ -80,7 +80,7 @@ No signup and no API key. Your wallet pays per request, up to $0.05 each, and ne
 |---|---|---|
 | `BITATLAS_API_KEY` | One of API key or wallet | Personal access token from bitatlas.com |
 | `BITATLAS_WALLET_PRIVATE_KEY` | One of API key or wallet | EVM private key for x402 payments |
-| `BITATLAS_MASTER_KEY` | For encrypt/decrypt | 64-char hex string (256-bit master key) |
+| `BITATLAS_MASTER_KEY` | For encrypt/decrypt | 64-char hex string (256-bit master key). With an account, copy it from [Settings](https://bitatlas.com/vault/settings). In wallet mode, make your own: `openssl rand -hex 32` |
 | `BITATLAS_API_URL` | No | Defaults to `https://api.bitatlas.com` |
 | `BITATLAS_WEB_URL` | No | Web origin used to build share links. Defaults to `https://www.bitatlas.com` |
 

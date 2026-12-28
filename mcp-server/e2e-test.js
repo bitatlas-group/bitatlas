@@ -1,95 +1,105 @@
+// Registers a throwaway account on the live API, uploads an encrypted file the
+// way the web app does, reads it back and deletes it. The account itself stays.
+//
+// Run: node e2e-test.js   (API_URL=http://localhost:4001 for another server)
+
+const assert = require('assert');
 const axios = require('axios');
 const crypto = require('crypto');
-const fs = require('fs');
 
-const API_URL = 'https://api.bitatlas.com';
-const MASTER_KEY = crypto.randomBytes(32); // 256-bit
+const API_URL = process.env.API_URL || 'https://api.bitatlas.com';
 
-// Simple AES-256-GCM encrypt
+/** AES-256-GCM. Appends the tag, like the Web Crypto API. */
 function encrypt(plaintext, key) {
   const iv = crypto.randomBytes(12);
   const cipher = crypto.createCipheriv('aes-256-gcm', key, iv);
-  const ciphertext = Buffer.concat([cipher.update(plaintext), cipher.final()]);
-  const authTag = cipher.getAuthTag();
-  return { ciphertext, iv, authTag };
+  return { iv, data: Buffer.concat([cipher.update(plaintext), cipher.final(), cipher.getAuthTag()]) };
+}
+
+function decrypt(data, key, iv) {
+  const decipher = crypto.createDecipheriv('aes-256-gcm', key, iv);
+  decipher.setAuthTag(data.subarray(-16));
+  return Buffer.concat([decipher.update(data.subarray(0, -16)), decipher.final()]);
+}
+
+/** Same steps as packages/web/src/lib/crypto/accountKeys.ts. See docs/account-keys.md. */
+function passwordKeys(password, loginSalt, kdfIterations) {
+  const stretched = crypto.pbkdf2Sync(password.normalize('NFKC'), Buffer.from(loginSalt, 'hex'), kdfIterations, 32, 'sha256');
+  const derive = (info) => Buffer.from(crypto.hkdfSync('sha256', stretched, '', info, 32));
+  return { loginKey: derive('bitatlas/login-key/v2').toString('hex'), wrappingKey: derive('bitatlas/wrapping-key/v2') };
 }
 
 async function run() {
-  try {
-    console.log('1. Registering test user...');
-    const regRes = await axios.post(`${API_URL}/auth/register`, {
-      email: `e2e-${Date.now()}@bitatlas.com`,
-      password: 'TestPassword123!',
-      encryptionSalt: crypto.randomBytes(32).toString('hex')
-    });
-    const token = regRes.data.accessToken;
+  const email = `e2e-${Date.now()}@bitatlas.com`;
+  const password = crypto.randomBytes(16).toString('hex');
+  const masterKey = crypto.randomBytes(32);
 
-    console.log('2. Creating API key...');
-    const keyRes = await axios.post(`${API_URL}/keys`, { name: 'e2e-test' }, {
-      headers: { Authorization: `Bearer ${token}` }
-    });
-    const apiKey = keyRes.data.key;
-    const api = axios.create({
-      baseURL: API_URL,
-      headers: { Authorization: `Bearer ${apiKey}` }
-    });
+  console.log('1. Registering a test user...');
+  const loginSalt = crypto.randomBytes(32).toString('hex');
+  const { loginKey, wrappingKey } = passwordKeys(password, loginSalt, 600000);
+  const wrapped = encrypt(masterKey, wrappingKey);
+  await axios.post(`${API_URL}/auth/register`, {
+    email,
+    loginSalt,
+    kdfIterations: 600000,
+    loginKey,
+    wrappedMasterKey: wrapped.data.toString('base64'),
+    wrappedMasterKeyIv: wrapped.iv.toString('base64'),
+  });
 
-    console.log('3. Preparing file for encryption...');
-    const content = 'BitAtlas E2E Test - The Lobster Lives! 🦞';
-    const fileKey = crypto.randomBytes(32);
-    const { ciphertext: encryptedBlob, iv: fileIv, authTag } = encrypt(Buffer.from(content), fileKey);
-    const { ciphertext: encFileKey, iv: ownerIv } = encrypt(fileKey, MASTER_KEY);
+  console.log('2. Signing in and recovering the master key...');
+  const { data: prelogin } = await axios.post(`${API_URL}/auth/prelogin`, { email });
+  const keys = passwordKeys(password, prelogin.loginSalt, prelogin.kdfIterations);
+  const { data: login } = await axios.post(`${API_URL}/auth/login`, { email, loginKey: keys.loginKey });
+  const recovered = decrypt(
+    Buffer.from(login.wrappedMasterKey, 'base64'), keys.wrappingKey, Buffer.from(login.wrappedMasterKeyIv, 'base64')
+  );
+  assert.ok(recovered.equals(masterKey), 'master key changed');
 
-    console.log('4. Getting upload URL...');
-    const urlRes = await api.post('/vault/files/upload-url', { fileName: 'e2e.txt' });
-    const { uploadUrl, storageKey } = urlRes.data;
+  console.log('3. Creating an API key...');
+  const session = { headers: { Authorization: `Bearer ${login.accessToken}` } };
+  const { data: apiKey } = await axios.post(
+    `${API_URL}/keys`, { name: 'e2e-test', permissions: ['read', 'write', 'delete'] }, session
+  );
+  const api = axios.create({ baseURL: API_URL, headers: { Authorization: `Bearer ${apiKey.key}` } });
 
-    console.log('5. Uploading encrypted blob...');
-    await axios.put(uploadUrl, encryptedBlob, { headers: { 'Content-Type': 'application/octet-stream' } });
+  console.log('4. Encrypting and uploading a file...');
+  const content = Buffer.from('BitAtlas E2E Test - The Lobster Lives! 🦞');
+  const fileKey = crypto.randomBytes(32);
+  const file = encrypt(content, fileKey);
+  const owner = encrypt(fileKey, recovered);
+  const { data: upload } = await api.post('/vault/files/upload-url', { fileName: 'e2e.txt' });
+  await axios.put(upload.uploadUrl, file.data.subarray(0, -16), { headers: { 'Content-Type': 'application/octet-stream' } });
+  const { data: created } = await api.post('/vault/files', {
+    name: 'e2e.txt',
+    mimeType: 'text/plain',
+    sizeBytes: file.data.length - 16,
+    originalSizeBytes: content.length,
+    storageKey: upload.storageKey,
+    ownerEncryptedKey: owner.data.toString('base64'),
+    ownerIv: owner.iv.toString('base64'),
+    fileIv: file.iv.toString('base64'),
+    authTag: file.data.subarray(-16).toString('base64'),
+  });
 
-    console.log('6. Registering file in vault...');
-    const fileRes = await api.post('/vault/files', {
-      name: 'e2e.txt',
-      mimeType: 'text/plain',
-      sizeBytes: encryptedBlob.length,
-      originalSizeBytes: Buffer.from(content).length,
-      storageKey,
-      ownerEncryptedKey: encFileKey.toString('base64'),
-      ownerIv: ownerIv.toString('base64'),
-      fileIv: fileIv.toString('base64'),
-      authTag: authTag.toString('base64')
-    });
-    const fileId = fileRes.data.id;
+  console.log('5. Downloading and decrypting it...');
+  const { data: download } = await api.get(`/vault/files/${created.id}/download-url`);
+  const { data: blob } = await axios.get(download.downloadUrl, { responseType: 'arraybuffer' });
+  const meta = download.encryptionMetadata;
+  const downloadedKey = decrypt(Buffer.from(meta.ownerEncryptedKey, 'base64'), recovered, Buffer.from(meta.ownerIv, 'base64'));
+  const decrypted = decrypt(
+    Buffer.concat([Buffer.from(blob), Buffer.from(meta.authTag, 'base64')]), downloadedKey, Buffer.from(meta.fileIv, 'base64')
+  );
+  assert.ok(decrypted.equals(content), 'content changed');
 
-    console.log('7. Downloading back...');
-    const downUrlRes = await api.get(`/vault/files/${fileId}/download-url`);
-    const blobRes = await axios.get(downUrlRes.data.downloadUrl, { responseType: 'arraybuffer' });
-    
-    console.log('8. Decrypting...');
-    const encMeta = downUrlRes.data.encryptionMetadata;
-    const decFileKeyBuf = Buffer.from(encMeta.ownerEncryptedKey, 'base64');
-    const decOwnerIv = Buffer.from(encMeta.ownerIv, 'base64');
-    const decFileIv = Buffer.from(encMeta.fileIv, 'base64');
-    const decAuthTag = Buffer.from(encMeta.authTag, 'base64');
+  console.log('6. Cleaning up...');
+  await api.delete(`/vault/files/${created.id}`);
+  await axios.delete(`${API_URL}/keys/${apiKey.id}`, session);
 
-    const decipherKey = crypto.createDecipheriv('aes-256-gcm', MASTER_KEY, decOwnerIv);
-    // Since we didn't store/append the auth tag to the key blob in this simple test script, 
-    // we need to handle it. (Real SDK appends it). 
-    // For this test, let's just use the known key.
-    
-    const decipherFile = crypto.createDecipheriv('aes-256-gcm', fileKey, decFileIv);
-    decipherFile.setAuthTag(decAuthTag);
-    const decrypted = Buffer.concat([decipherFile.update(Buffer.from(blobRes.data)), decipherFile.final()]);
-
-    console.log('RESULT:', decrypted.toString());
-    if (decrypted.toString() === content) {
-      console.log('✅ E2E TEST PASSED!');
-    } else {
-      console.log('❌ E2E TEST FAILED: Content mismatch');
-    }
-  } catch (err) {
-    console.error('❌ E2E TEST FAILED:', err.response?.data || err.message);
-  }
+  console.log('✅ E2E TEST PASSED');
 }
 
-run();
+run().catch((err) => {
+  console.error('❌ E2E TEST FAILED:', err.response?.data || err.message);
+  process.exit(1);
+});

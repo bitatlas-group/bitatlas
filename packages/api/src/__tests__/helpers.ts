@@ -34,14 +34,41 @@ export const mockUser = {
   id: TEST_USER_ID,
   email: TEST_EMAIL,
   emailVerified: false,
-  passwordHash: '$2b$12$testhashXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
-  encryptionSalt: 'abc123encryptionsalt',
+  passwordHash: '$2b$12$testhashXXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX' as string | null,
+  encryptionSalt: 'abc123encryptionsalt' as string | null,
+  authVersion: 1,
+  loginSalt: null as string | null,
+  kdfIterations: null as number | null,
+  loginKeyHash: null as string | null,
+  wrappedMasterKey: null as string | null,
+  wrappedMasterKeyIv: null as string | null,
   emergencySalt: null as string | null,
   plan: 'free',
   storageUsedBytes: BigInt(0),
   storageLimitBytes: BigInt(1073741824),
   createdAt: new Date('2025-01-01T00:00:00.000Z'),
   updatedAt: new Date('2025-01-01T00:00:00.000Z'),
+};
+
+/** What a browser sends for a version 2 account. */
+export const accountKeys = {
+  loginSalt: 'a1'.repeat(32),
+  kdfIterations: 600_000,
+  loginKey: 'b2'.repeat(32),
+  wrappedMasterKey: 'C'.repeat(64),
+  wrappedMasterKeyIv: 'D'.repeat(16),
+};
+
+export const mockUserV2 = {
+  ...mockUser,
+  authVersion: 2,
+  passwordHash: null as string | null,
+  encryptionSalt: null as string | null,
+  loginSalt: accountKeys.loginSalt,
+  kdfIterations: accountKeys.kdfIterations,
+  loginKeyHash: '$2b$12$loginkeyhashXXXXXXXXXXXXXXXXXXXXXXXXXXXXXX',
+  wrappedMasterKey: accountKeys.wrappedMasterKey,
+  wrappedMasterKeyIv: accountKeys.wrappedMasterKeyIv,
 };
 
 export const mockFile = {

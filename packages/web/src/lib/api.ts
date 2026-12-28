@@ -2,13 +2,13 @@
  * BitAtlas API Client
  * Fetch wrapper with JWT auth, auto-refresh on 401, typed endpoints.
  *
- * Refresh token + encryption salt persist to localStorage so a page reload
- * doesn't log the user out. The master encryption key is intentionally NOT
- * persisted — the user must re-enter their password to decrypt files.
+ * The refresh token persists to localStorage so a page reload doesn't log the
+ * user out. The master encryption key is intentionally NOT persisted — the user
+ * must re-enter their password to decrypt files.
  */
+import type { AccountKeys, Prelogin, WrappedMasterKey } from './crypto/accountKeys';
 
 const REFRESH_KEY = 'bitatlas.refreshToken';
-const SALT_KEY = 'bitatlas.encryptionSalt';
 
 let _accessToken: string | null = null;
 let _refreshToken: string | null = null;
@@ -27,22 +27,8 @@ function writePersistedRefresh(token: string | null) {
   try {
     if (token) window.localStorage.setItem(REFRESH_KEY, token);
     else window.localStorage.removeItem(REFRESH_KEY);
+    window.localStorage.removeItem('bitatlas.encryptionSalt'); // left by earlier versions
   } catch { /* ignore */ }
-}
-
-export function persistEncryptionSalt(salt: string) {
-  if (typeof window === 'undefined') return;
-  try { window.localStorage.setItem(SALT_KEY, salt); } catch { /* ignore */ }
-}
-
-export function readPersistedEncryptionSalt(): string | null {
-  if (typeof window === 'undefined') return null;
-  try { return window.localStorage.getItem(SALT_KEY); } catch { return null; }
-}
-
-export function clearPersistedEncryptionSalt() {
-  if (typeof window === 'undefined') return;
-  try { window.localStorage.removeItem(SALT_KEY); } catch { /* ignore */ }
 }
 
 export function setTokens(access: string, refresh: string) {
@@ -55,7 +41,6 @@ export function clearTokens() {
   _accessToken = null;
   _refreshToken = null;
   writePersistedRefresh(null);
-  clearPersistedEncryptionSalt();
 }
 
 /**
@@ -75,7 +60,6 @@ export async function restoreSession(): Promise<User | null> {
     });
     if (!refreshRes.ok) {
       writePersistedRefresh(null);
-      clearPersistedEncryptionSalt();
       return null;
     }
     const data = await refreshRes.json();
@@ -95,6 +79,13 @@ export async function restoreSession(): Promise<User | null> {
 
 export function setUnauthorizedHandler(fn: () => void) {
   _onUnauthorized = fn;
+}
+
+/** A refused request. `message` is safe to show. */
+export class ApiError extends Error {
+  constructor(message: string, readonly status: number) {
+    super(message);
+  }
 }
 
 // ── Core request wrapper ──────────────────────────────────────────────────────
@@ -141,7 +132,7 @@ async function request<T>(
 
   if (!res.ok) {
     const error = await res.json().catch(() => ({ message: res.statusText }));
-    throw new Error(error.message || `Request failed: ${res.status}`);
+    throw new ApiError(error.message || error.error || `Request failed: ${res.status}`, res.status);
   }
 
   const text = await res.text();
@@ -164,17 +155,32 @@ export async function uploadToPresignedUrl(
 
 // ── Auth endpoints ────────────────────────────────────────────────────────────
 export const authApi = {
-  register: async (email: string, password: string) =>
+  register: (email: string, keys: AccountKeys) =>
     request<AuthResponse>('/auth/register', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email, ...keys }),
     }),
 
-  login: (email: string, password: string) =>
-    request<AuthResponse>('/auth/login', {
+  prelogin: (email: string) =>
+    request<Prelogin>('/auth/prelogin', {
       method: 'POST',
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify({ email }),
     }),
+
+  login: (email: string, loginKey: string) =>
+    request<AuthResponse & WrappedMasterKey>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, loginKey }),
+    }),
+
+  /** Sign in to a version 1 account and move it to version 2. The only request that sends a password. */
+  loginAndUpgrade: (email: string, password: string, upgrade: AccountKeys, keyConfirmed = false) =>
+    request<AuthResponse | { confirmWith: Pick<VaultFile, 'ownerEncryptedKey' | 'ownerIv'>[] }>('/auth/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password, upgrade, keyConfirmed }),
+    }),
+
+  masterKey: () => request<WrappedMasterKey & { loginSalt: string; kdfIterations: number }>('/auth/master-key'),
 
   logout: () =>
     request<void>('/auth/logout', { method: 'POST' }),
@@ -301,7 +307,6 @@ export interface AuthResponse {
   user: User;
   accessToken: string;
   refreshToken: string;
-  encryptionSalt: string;
 }
 
 export interface VaultFile {

@@ -36,15 +36,15 @@ function Code({ children }: { children: React.ReactNode }) {
 const FAQ = [
   {
     q: "Can BitAtlas read my files?",
-    a: "No. Files are encrypted in your browser with AES-256-GCM before upload, so the server only ever stores ciphertext. Even a full server compromise cannot reveal your file contents.",
+    a: "No. Files are encrypted in your browser with AES-256-GCM before upload, and we never receive your password or your master key. We can see file and folder names, file types and sizes. If you use our hosted MCP server, your master key is sent to it, so run the MCP server yourself to avoid that.",
   },
   {
     q: "What encryption does BitAtlas use?",
-    a: "AES-256-GCM for file contents, with per-file random keys and PBKDF2 key derivation. Authentication and encryption key paths are kept separate, so logging in never exposes the keys that decrypt your data.",
+    a: "AES-256-GCM for file contents, with a random key for every file. Your browser turns your password into two separate keys: a login key, which it sends to us, and a wrapping key, which it doesn't. The login key can't be turned back into the one that protects your files.",
   },
   {
     q: "What happens to my data if I forget my password?",
-    a: "Because keys are derived from your password and never sent to the server, there is no password reset that recovers data. This is the deliberate cost of zero-knowledge: only you can decrypt your files.",
+    a: "Your master key is stored encrypted with a key only your password can produce, so there is no password reset that recovers data. You can save the master key from Settings as a backup. This is the deliberate cost of zero-knowledge: only you can decrypt your files.",
   },
   {
     q: "Where is my data stored?",
@@ -130,7 +130,7 @@ export default function SecurityWhitepaper() {
         <H2>1. The Problem: Agents Need Memory, Memory Needs Walls</H2>
         <P>Autonomous AI agents are the fastest-growing class of cloud consumers. They generate, store, and retrieve sensitive data at a pace that dwarfs human users. Yet the storage layer they depend on — S3 buckets, managed databases, cloud drives — was designed with a fundamental assumption: the service provider is trusted.</P>
         <P>In the agentic era, that assumption breaks down. An agent orchestrating financial workflows stores API keys, transaction logs, and user data. A medical research agent holds patient records. A legal agent manages contracts. If the storage provider can read this data, every breach, subpoena, or insider threat becomes an existential risk.</P>
-        <P>BitAtlas exists to solve this. We provide persistent, globally available storage where <strong>the server is cryptographically blind</strong>. Even with full database access, root SSH, and physical possession of the drives, an attacker learns nothing about the contents. This is zero-knowledge encryption — not as a marketing term, but as a mathematical guarantee.</P>
+        <P>BitAtlas exists to solve this. We provide persistent, globally available storage where <strong>the server is cryptographically blind</strong>. Someone who copies our database and drives gets encrypted files, and would have to guess your password to open them. They would see metadata such as file names and sizes, which we don&apos;t encrypt.</P>
       </Section>
 
       {/* ── 2. Architecture ── */}
@@ -138,10 +138,10 @@ export default function SecurityWhitepaper() {
         <H2>2. Cryptographic Architecture</H2>
         <H3>Design Principles</H3>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-6">
-          <li><strong className="text-ink-900">Zero-knowledge:</strong> The server never has access to plaintext documents or encryption keys.</li>
+          <li><strong className="text-ink-900">Zero-knowledge:</strong> The server never receives your password, your master key or the contents of your files.</li>
           <li><strong className="text-ink-900">Client-side cryptography:</strong> All encryption and decryption occurs locally — in the browser (Web Crypto API) or in the agent runtime (Node.js crypto).</li>
-          <li><strong className="text-ink-900">Defense in depth:</strong> TLS 1.3 in transit, AES-256-GCM at rest, bcrypt for auth, separate key derivation paths for authentication and encryption.</li>
-          <li><strong className="text-ink-900">Minimal trust:</strong> Even a fully compromised server yields only encrypted blobs and encrypted key material.</li>
+          <li><strong className="text-ink-900">Defense in depth:</strong> TLS 1.3 in transit, AES-256-GCM at rest, and separate keys for logging in and for encryption. The server stores only a bcrypt hash of the login key.</li>
+          <li><strong className="text-ink-900">Minimal trust:</strong> The database and storage hold encrypted files, encrypted keys and metadata such as file names.</li>
           <li><strong className="text-ink-900">Agent-native:</strong> Designed from day one for MCP (Model Context Protocol) integration while maintaining full security boundaries.</li>
         </ul>
         <H3>Cryptographic Primitives</H3>
@@ -157,8 +157,10 @@ export default function SecurityWhitepaper() {
             <tbody className="text-ink-500">
               {[
                 ["File encryption",   "AES-256-GCM",    "256-bit key, 96-bit IV, 128-bit auth tag"],
-                ["Key derivation",    "PBKDF2-SHA256",  "100,000 iterations, user-specific salt"],
-                ["Password hashing",  "bcrypt",         "10 rounds (auth only, never touches encryption)"],
+                ["Password stretching","PBKDF2-SHA256", "600,000 iterations, random salt per account"],
+                ["Key separation",    "HKDF-SHA256",    "One login key and one wrapping key"],
+                ["Login key hashing", "bcrypt",         "Cost 12, on the server"],
+                ["Master key wrapping","AES-256-GCM",   "Wrapping key encrypts the master key"],
                 ["File key wrapping", "AES-256-GCM",    "Master key encrypts per-file keys"],
                 ["Transport",         "TLS 1.3",        "ECDHE key exchange, AES-GCM cipher suites"],
               ].map(([p, a, params]) => (
@@ -176,18 +178,18 @@ export default function SecurityWhitepaper() {
       {/* ── 3. Key Derivation ── */}
       <Section id="key-derivation" className="border-b border-ink-100">
         <H2>3. Key Derivation &amp; Management</H2>
-        <P>A critical design decision in BitAtlas is the <strong>complete separation</strong> of authentication and encryption key paths. Your login credentials and your encryption key are derived from the same password but through entirely different, non-reversible processes.</P>
-        <H3>Authentication Path (server-side)</H3>
-        <Code>{"User password + salt → bcrypt (10 rounds) → Password hash\n  → Stored in PostgreSQL for login verification\n  → Cannot be used to derive the encryption key"}</Code>
-        <H3>Encryption Path (client-side only)</H3>
-        <Code>{"User password + user-specific salt → PBKDF2-SHA256 (100k iterations)\n  → 256-bit Master Key\n  → Lives only in browser/agent memory\n  → Never transmitted, never stored server-side"}</Code>
-        <P>This means that even if our database is fully exfiltrated, an attacker has bcrypt hashes (useless for decryption) and encrypted key material (useless without the master key). The master key exists only in volatile memory on the client.</P>
+        <P>When you log in, your password stays in your browser. The browser stretches it, then makes two separate keys from the result: one to log in with, and one that protects your master key.</P>
+        <H3>Logging In</H3>
+        <Code>{"Password + salt → PBKDF2-SHA256 (600,000 iterations) → Stretched key\nStretched key → HKDF-SHA256 → Login key\n  → Sent to the server, which stores only its bcrypt hash\n  → Cannot be turned back into the stretched key"}</Code>
+        <H3>Protecting Your Files (client-side only)</H3>
+        <Code>{"Stretched key → HKDF-SHA256 → Wrapping key\n  → Never leaves the browser\nWrapping key → decrypts → 256-bit Master Key\n  → The server stores it only in encrypted form"}</Code>
+        <P>If our database is stolen, the attacker still has to guess your password, and each guess costs them 600,000 rounds. A long, unique password makes that impractical. Accounts created before 28 December 2026 move to this design at their next login. That login sends the password one last time, because the server has no other way to check it. For a limited time we also keep the old login data for those accounts, which was protected with 100,000 rounds.</P>
         <H3>Per-File Key Architecture</H3>
         <P>Each file gets its own randomly generated 256-bit AES-GCM key. This per-file key is then encrypted (&ldquo;wrapped&rdquo;) with the owner&apos;s master key. The wrapped key is stored server-side alongside the encrypted blob. This design means:</P>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-4">
           <li>Compromising one file key does not compromise any other file.</li>
-          <li>Password changes only require re-wrapping the file keys, not re-encrypting every file.</li>
-          <li>Emergency access can be granted by wrapping the file key with an additional key, without exposing the owner&apos;s master key.</li>
+          <li>No file key can be read without the master key.</li>
+          <li>A single file can be shared by handing over its key, without exposing the owner&apos;s master key.</li>
         </ul>
       </Section>
 
@@ -208,21 +210,21 @@ export default function SecurityWhitepaper() {
         <H3>MCP Integration (Model Context Protocol)</H3>
         <P>BitAtlas is natively compatible with MCP, the emerging standard for AI agent tool use. An MCP-compatible agent (Claude, Cursor, Windsurf, or any custom agent) can:</P>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-6">
-          <li><strong className="text-ink-900">List vault contents</strong> — see file names and metadata (never plaintext).</li>
+          <li><strong className="text-ink-900">List vault contents</strong> — see file names and metadata, but not file contents.</li>
           <li><strong className="text-ink-900">Upload encrypted files</strong> — encrypt locally in the agent&apos;s runtime before upload.</li>
           <li><strong className="text-ink-900">Download and decrypt</strong> — retrieve encrypted blobs and decrypt in-memory.</li>
           <li><strong className="text-ink-900">Search</strong> — query metadata without exposing contents.</li>
         </ul>
         <H3>API Key Scoping</H3>
-        <P>Each API key can be scoped with fine-grained permissions:</P>
-        <Code>{'{\n  "permissions": ["vault:read", "vault:write"],\n  "maxFiles": 100,\n  "expiresAt": "2026-04-25T00:00:00Z",\n  "allowedCategories": ["legal", "financial"]\n}'}</Code>
-        <P>This means you can give an agent write access to one category of your vault, with an automatic expiry, without exposing your master key or granting access to unrelated files.</P>
+        <P>Each API key has its own permissions and an optional expiry date:</P>
+        <Code>{'{\n  "permissions": ["read", "write"],\n  "expiresAt": "2027-04-25T00:00:00Z"\n}'}</Code>
+        <P>This means you can give an agent read-only access, or access that ends on a set date. Permissions apply to the whole vault, not to single files or categories.</P>
         <H3>The Agent Trust Boundary</H3>
-        <P>The master key must be provided to the agent&apos;s runtime for decryption. This is the fundamental trust boundary: you trust the agent&apos;s execution environment (its sandbox, its memory) the same way you trust your own browser. BitAtlas does not attempt to solve the &ldquo;malicious agent&rdquo; problem — that&apos;s the agent framework&apos;s responsibility. What we guarantee is that <strong>the storage layer itself is zero-knowledge</strong>, and that key material never leaves the client-side boundary.</P>
+        <P>The master key must be provided to the agent&apos;s runtime for decryption. This is the fundamental trust boundary: you trust the agent&apos;s execution environment (its sandbox, its memory) the same way you trust your own browser. BitAtlas does not attempt to solve the &ldquo;malicious agent&rdquo; problem — that&apos;s the agent framework&apos;s responsibility. When you run the MCP server yourself, the master key stays on your machine and <strong>we never receive it</strong>.</P>
         <div className="bg-brand-50 border border-brand-100 rounded-xl p-6 mt-6">
           <p className="font-semibold text-brand-600 mb-2">Key Insight</p>
           <p className="text-ink-500 text-[14px]">
-            In the agentic world, the storage provider should be the <em>least trusted</em> component. BitAtlas is designed so that even if we are fully compromised — servers, database, backups, employees — your data remains encrypted and useless without the keys that only exist in your agent&apos;s memory.
+            In the agentic world, the storage provider should be the <em>least trusted</em> component. BitAtlas is designed so that our database, backups and staff never hold the keys that open your files.
           </p>
         </div>
       </Section>
@@ -232,12 +234,13 @@ export default function SecurityWhitepaper() {
         <H2>6. Threat Model</H2>
         <div className="space-y-5">
           {[
-            { threat: "Server breach (database exfiltration)", impact: "None",     reason: "Attacker gets encrypted blobs + encrypted file keys. Without master keys (never stored server-side), decryption is computationally infeasible." },
-            { threat: "Insider threat (rogue employee)",       impact: "None",     reason: "No BitAtlas employee has access to master keys. Server-side code never handles plaintext. Even with root access to all infrastructure, data remains encrypted." },
-            { threat: "Government subpoena / court order",     impact: "Encrypted data only", reason: "We can comply by handing over encrypted blobs. Without the user's password-derived master key, the data is meaningless. We cannot decrypt it even if compelled." },
-            { threat: "Man-in-the-middle attack",              impact: "Mitigated",reason: "TLS 1.3 for all connections. Even if TLS is compromised, intercepted payloads are already encrypted with AES-256-GCM before transmission." },
+            { threat: "Server breach (database exfiltration)", impact: "Metadata only", reason: "The attacker gets encrypted files, encrypted keys and metadata such as file names. To open a file they have to guess the owner's password, and each guess is deliberately slow." },
+            { threat: "Attacker controls our web server",      impact: "Partly mitigated", reason: "The web app doesn't send us passwords or master keys, so they can't be intercepted on our server. But an attacker who changed the code of the web app itself could steal a password as it is typed. Every web app has this limit. Running the MCP server yourself avoids it." },
+            { threat: "Insider threat (rogue employee)",       impact: "Metadata only", reason: "No BitAtlas employee has access to passwords or master keys, and our server never handles the contents of your files. The hosted MCP server is the exception: it uses the master key you send it." },
+            { threat: "Government subpoena / court order",     impact: "Encrypted data only", reason: "We can hand over encrypted files and metadata such as file names. We don't have the password or master key needed to decrypt the files." },
+            { threat: "Man-in-the-middle attack",              impact: "Mitigated",reason: "TLS 1.3 for all connections. Even if TLS is compromised, file contents are already encrypted with AES-256-GCM, and your password is not in the traffic." },
             { threat: "Compromised agent runtime",             impact: "Scoped",   reason: "If an agent's environment is compromised, the attacker gains access to the master key in memory and can decrypt files the agent has access to. This is bounded by API key scoping and session expiry." },
-            { threat: "Weak password",                         impact: "User responsibility", reason: "PBKDF2 with 100k iterations provides brute-force resistance, but a trivially weak password remains a vulnerability. We enforce minimum complexity at registration." },
+            { threat: "Weak password",                         impact: "User responsibility", reason: "PBKDF2 with 600,000 iterations slows down guessing, but can't save a weak password. We ask for at least 12 characters. Use a long one that you don't use anywhere else." },
           ].map((item) => (
             <div key={item.threat} className="bg-white rounded-xl p-6 border border-ink-100 shadow-sm">
               <div className="flex items-start justify-between gap-4 mb-3">
@@ -271,8 +274,8 @@ export default function SecurityWhitepaper() {
         <div className="space-y-3 mb-6">
           {[
             ["Encryption",   "AES-256-GCM — client-side, before upload"],
-            ["Key Derivation","PBKDF2-SHA256 — 100k iterations, user-specific salt"],
-            ["Authentication","bcrypt — 10 rounds, separate from encryption path"],
+            ["Key Derivation","PBKDF2-SHA256 — 600,000 iterations, random salt per account"],
+            ["Authentication","Separate login key — the password is never sent"],
             ["Storage",      "Hetzner Cloud — Germany & Finland"],
             ["Transport",    "TLS 1.3 — ECDHE + AES-GCM"],
             ["Data at Rest", "Double encrypted — AES-GCM blob + provider-level encryption"],
@@ -306,7 +309,7 @@ export default function SecurityWhitepaper() {
                 ["No CLOUD Act exposure",       "✅",              "❌ US company",          "❌ US company"],
                 ["Per-file key isolation",      "✅",              "❌ Bucket-level",        "❌ Account-level"],
                 ["Scoped API keys",             "✅ Per-agent",    "⚠️ IAM policies",       "⚠️ OAuth scopes"],
-                ["Password = key (no recovery)","✅",             "N/A",                    "❌ Google can recover"],
+                ["No password recovery by us","✅",             "N/A",                    "❌ Google can recover"],
               ].map(([feature, ba, s3, gd]) => (
                 <tr key={feature} className="border-b border-ink-100">
                   <td className="py-3 pr-4 font-medium text-ink-700">{feature}</td>
@@ -323,8 +326,8 @@ export default function SecurityWhitepaper() {
       {/* ── 9. Conclusion ── */}
       <Section id="conclusion">
         <H2>9. Conclusion</H2>
-        <P>The agentic era demands a new category of storage infrastructure — one where the provider is cryptographically excluded from accessing the data it stores. BitAtlas delivers this through client-side AES-256-GCM encryption, separated authentication and encryption key paths, per-file key isolation, and European-only infrastructure.</P>
-        <P>For AI agents, we provide MCP-native integration with scoped API keys and clear trust boundaries. For humans, we provide the peace of mind that comes from knowing that even we cannot read your files.</P>
+        <P>The agentic era demands a new category of storage infrastructure — one where the provider is cryptographically excluded from accessing the data it stores. BitAtlas delivers this through client-side AES-256-GCM encryption, separate keys for logging in and for encryption, per-file key isolation, and European-only infrastructure.</P>
+        <P>For AI agents, we provide MCP-native integration with scoped API keys and clear trust boundaries. For humans, we provide the peace of mind that comes from knowing that we can&apos;t read the contents of your files.</P>
         <P>Zero-knowledge is not a feature toggle. It is the architecture.</P>
 
         <div className="mt-12 bg-ink-900 rounded-2xl px-10 py-12 text-center">

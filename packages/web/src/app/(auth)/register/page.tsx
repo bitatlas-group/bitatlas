@@ -14,7 +14,7 @@ import { Loader2, AlertCircle } from 'lucide-react';
 export default function RegisterPage() {
   const router = useRouter();
   const { register } = useAuth();
-  const { initMasterKey } = useCrypto();
+  const { setMasterKey } = useCrypto();
 
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
@@ -41,8 +41,7 @@ export default function RegisterPage() {
 
     setLoading(true);
     try {
-      const { encryptionSalt } = await register(email, password);
-      await initMasterKey(password, encryptionSalt);
+      setMasterKey(await register(email, password));
       router.replace('/vault');
     } catch (err) {
       setError(err instanceof Error ? err.message : 'Registration failed');
@@ -76,9 +75,8 @@ export default function RegisterPage() {
         <div className="flex items-start gap-3 bg-brand-50 border border-brand-100 px-3 py-3 rounded-xl mb-6">
           <IconShield size={14} className="text-brand-500 mt-0.5 shrink-0" />
           <p className="text-[12px] text-brand-600 leading-relaxed">
-            Your password derives your encryption key via PBKDF2 — 100,000 iterations.
-            We never receive or store your key. If you lose your password, your data
-            cannot be recovered.
+            Your password never leaves this device. We can&apos;t reset it, and if you
+            lose it, we can&apos;t recover your files.
           </p>
         </div>
 

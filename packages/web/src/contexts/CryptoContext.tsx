@@ -7,7 +7,6 @@ import {
   useCallback,
   type ReactNode,
 } from 'react';
-import { deriveMasterKey } from '@/lib/crypto/keyDerivation';
 import {
   encryptFile as _encryptFile,
   decryptFile as _decryptFile,
@@ -16,7 +15,7 @@ import {
 
 interface CryptoContextValue {
   masterKey: CryptoKey | null;
-  initMasterKey: (password: string, salt: string) => Promise<void>;
+  setMasterKey: (key: CryptoKey) => void;
   clearMasterKey: () => void;
   encryptFile: (file: File) => Promise<EncryptedFileData>;
   decryptFile: (
@@ -32,11 +31,6 @@ const CryptoContext = createContext<CryptoContextValue | null>(null);
 
 export function CryptoProvider({ children }: { children: ReactNode }) {
   const [masterKey, setMasterKey] = useState<CryptoKey | null>(null);
-
-  const initMasterKey = useCallback(async (password: string, salt: string) => {
-    const key = await deriveMasterKey(password, salt);
-    setMasterKey(key);
-  }, []);
 
   const clearMasterKey = useCallback(() => {
     setMasterKey(null);
@@ -66,7 +60,7 @@ export function CryptoProvider({ children }: { children: ReactNode }) {
 
   return (
     <CryptoContext.Provider
-      value={{ masterKey, initMasterKey, clearMasterKey, encryptFile, decryptFile }}
+      value={{ masterKey, setMasterKey, clearMasterKey, encryptFile, decryptFile }}
     >
       {children}
     </CryptoContext.Provider>
