@@ -1,0 +1,4 @@
+# Dependencies and build output come from the image build. Without this, COPY . .
+# puts any node_modules left on the server over the versions npm ci just installed.
+node_modules
+.next
