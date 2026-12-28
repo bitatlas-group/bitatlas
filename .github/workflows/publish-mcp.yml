@@ -1,0 +1,29 @@
+name: Publish MCP server to npm
+
+# Run by hand from the Actions tab, after merging a version bump in mcp-server/.
+# npm accepts this workflow as a trusted publisher, so no token is stored here.
+# Setup: npmjs.com > @bitatlas/mcp-server > Settings > Trusted publisher.
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+jobs:
+  publish:
+    name: Publish
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: mcp-server
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24 # trusted publishing needs npm 11.5.1 or later
+          registry-url: https://registry.npmjs.org
+      - run: npm ci
+      - run: npm test
+      - run: npm publish --access public
