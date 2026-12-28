@@ -19,7 +19,7 @@ This Model Context Protocol (MCP) server allows AI agents to securely interact w
 | `bitatlas_list_files` | List file metadata (filter by folder/category/search) |
 | `bitatlas_search` | Search files by name |
 | `bitatlas_get_file` | Download + decrypt a file's content |
-| `bitatlas_upload_file` | Encrypt a local file client-side and upload it |
+| `bitatlas_upload_file` | Encrypt a local file client-side and upload it. Not available on the hosted server, which can't see your files. |
 | `bitatlas_delete_file` | Delete a file |
 | `bitatlas_create_folder` | Create a folder |
 | `bitatlas_share_file` | Create a public, zero-knowledge share link (`/s/<id>#k=…`) to hand a file to a human. ⚠️ Anyone with the link can read the file. |

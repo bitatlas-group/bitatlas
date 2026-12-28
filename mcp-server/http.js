@@ -13,6 +13,9 @@
 // BITATLAS_MASTER_KEY in the process env — buildServer falls back to env, so a
 // host key would be handed to any agent that sends no header. Env fallback is
 // for single-tenant self-hosting only.
+//
+// Uploads are off here: bitatlas_upload_file opens a path on this machine, which
+// would let any caller read the server's files.
 
 const http = require('http');
 const { StreamableHTTPServerTransport } = require('@modelcontextprotocol/sdk/server/streamableHttp.js');
@@ -64,7 +67,7 @@ const httpServer = http.createServer(async (req, res) => {
   console.error(`[http] ${req.method} ${pathname}`);
 
   // Stateless: a fresh server + transport per request, no session reuse.
-  const server = buildServer(credsFromRequest(req));
+  const server = buildServer(credsFromRequest(req), { localFiles: false });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   res.on('close', () => { transport.close(); server.close(); });
 
