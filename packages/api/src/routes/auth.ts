@@ -38,7 +38,7 @@ const loginSchema = emailSchema.extend({ loginKey: accountKeysSchema.shape.login
 const upgradeSchema = emailSchema.extend({
   password: z.string().min(1),
   upgrade: accountKeysSchema,
-  /** The browser opened one of the file keys we sent, so its master key is right. */
+  /** The browser opened all the file keys we sent, so its master key is right. */
   keyConfirmed: z.boolean().default(false),
 });
 
@@ -215,13 +215,11 @@ router.post('/login', authRateLimit, async (req: Request, res: Response): Promis
   if ('upgrade' in parsed.data) {
     // bcrypt can't tell if the end of a long password was mistyped. Upgrading then
     // would save the wrong master key and lock the owner out. So sign in the old way
-    // and send some file keys: the browser asks again once it has opened one.
+    // and send all file keys: the browser asks again once it has opened every one.
     if (Buffer.byteLength(parsed.data.password) >= BCRYPT_MAX_BYTES && !parsed.data.keyConfirmed) {
       const confirmWith = await prisma.file.findMany({
         where: { userId: user.id, deletedAt: null },
         select: { ownerEncryptedKey: true, ownerIv: true },
-        orderBy: { createdAt: 'desc' },
-        take: 200,
       });
       res.json({ user: profile, confirmWith, ...(await startSession(user)) });
       return;

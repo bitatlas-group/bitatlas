@@ -16,10 +16,10 @@ export function errorHandler(
     return;
   }
 
-  // Unreadable request bodies. Not logged: the error holds the raw body, which can
-  // contain a password.
-  if (err instanceof Error && 'body' in err && 'status' in err) {
-    res.status(Number(err.status)).json({ error: 'Invalid request body' });
+  // Malformed JSON. Not logged: the error holds the raw body, which can contain a
+  // password.
+  if (err instanceof SyntaxError && 'type' in err && err.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Invalid request body' });
     return;
   }
 

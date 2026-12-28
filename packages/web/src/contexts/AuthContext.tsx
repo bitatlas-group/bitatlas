@@ -9,22 +9,15 @@ import {
   type ReactNode,
 } from 'react';
 import {
-  ApiError,
   authApi,
   setTokens,
   clearTokens,
   setUnauthorizedHandler,
   restoreSession,
-  type AuthResponse,
   type User,
 } from '@/lib/api';
-import {
-  createAccountKeys,
-  derivePasswordKeys,
-  unwrapMasterKey,
-  upgradeAccountKeys,
-} from '@/lib/crypto/accountKeys';
-import { unwrapRawFileKey } from '@/lib/crypto/fileEncryption';
+import { createAccountKeys } from '@/lib/crypto/accountKeys';
+import { signIn } from '@/lib/signIn';
 
 interface AuthContextValue {
   user: User | null;
@@ -37,32 +30,6 @@ interface AuthContextValue {
 }
 
 const AuthContext = createContext<AuthContextValue | null>(null);
-
-/** Sign in without sending the password. Version 1 accounts are upgraded on the way. */
-async function signIn(email: string, password: string): Promise<{ session: AuthResponse; masterKey: CryptoKey }> {
-  const prelogin = await authApi.prelogin(email);
-
-  if (prelogin.authVersion === 1) {
-    const { keys, masterKey } = await upgradeAccountKeys(password, prelogin.encryptionSalt);
-    const session = await authApi.loginAndUpgrade(email, password, keys);
-    if (!session.confirmWith) return { session, masterKey };
-
-    // The server can't check the end of a very long password, so it signed us in
-    // without upgrading. If our key opens a file, the password was right: upgrade now.
-    const opened = await Promise.allSettled(
-      session.confirmWith.map((file) => unwrapRawFileKey(file.ownerEncryptedKey, file.ownerIv, masterKey))
-    );
-    const confirmed = opened.some((result) => result.status === 'fulfilled');
-    return {
-      session: confirmed ? await authApi.loginAndUpgrade(email, password, keys, true) : session,
-      masterKey,
-    };
-  }
-
-  const { loginKey, wrappingKey } = await derivePasswordKeys(password, prelogin.loginSalt, prelogin.kdfIterations);
-  const session = await authApi.login(email, loginKey);
-  return { session, masterKey: await unwrapMasterKey(session, wrappingKey) };
-}
 
 export function AuthProvider({ children }: { children: ReactNode }) {
   const [user, setUser] = useState<User | null>(null);
@@ -89,11 +56,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const login = useCallback(async (email: string, password: string) => {
-    const { session, masterKey } = await signIn(email, password).catch((err) => {
-      // Another tab or device upgraded the account while we were doing the same: use its keys.
-      if (err instanceof ApiError && err.status === 409) return signIn(email, password);
-      throw err;
-    });
+    const { session, masterKey } = await signIn(email, password);
     setTokens(session.accessToken, session.refreshToken);
     setUser(session.user);
     return masterKey;

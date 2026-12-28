@@ -42,7 +42,7 @@ An account moves to version 2 at its next login. The browser already knows the m
 
 The master key stays the same, so files, share links and agents keep working and no file is re-encrypted.
 
-bcrypt ignores everything after 72 bytes, so the server cannot tell whether the end of a longer password was typed correctly. Upgrading with a mistyped end would save the wrong master key. For those passwords the server signs the user in the old way, without upgrading, and sends some encrypted file keys. The browser upgrades the account once it has opened one of them. If it can't, for example because there are no files yet, the account stays on version 1 and tries again at the next login.
+bcrypt ignores everything after 72 bytes, so the server cannot tell whether the end of a longer password was typed correctly. Upgrading with a mistyped end would save the wrong master key. For those passwords the server signs the user in the old way, without upgrading, and sends the encrypted file keys. The browser upgrades the account only if it can open every one of them. One is not enough, because that file may have been uploaded after the same typo. If a file doesn't open or there are none, the account stays on version 1, keeps sending its password, and tries again at the next login.
 
 The password has to be sent that one time because the server has nothing else to check it against. The server refuses a password for version 2 accounts, and refuses one from a version 1 account unless it comes with the upgrade.
 
@@ -68,7 +68,7 @@ UPDATE users SET password_hash = NULL, encryption_salt = NULL WHERE auth_version
 
 This matters for security. Until then, someone with a copy of the database can test password guesses for upgraded accounts at the old cost of 100,000 rounds. New accounts are not affected.
 
-Later, remove the version 1 path. That also closes the downgrade described under Limits. Accounts that have not signed in by then need a decision, because only their owner can upgrade them.
+Later, remove the version 1 path. That also closes the downgrade described under Limits. Two groups need a decision first, because only their owner can upgrade them: accounts that have not signed in by then, and accounts with a password of 72 bytes or more whose files don't all open with it.
 
 ## Limits
 

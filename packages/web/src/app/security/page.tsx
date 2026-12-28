@@ -36,7 +36,7 @@ function Code({ children }: { children: React.ReactNode }) {
 const FAQ = [
   {
     q: "Can BitAtlas read my files?",
-    a: "No. Files are encrypted in your browser with AES-256-GCM before upload, and the web app doesn't send us your password or master key. We can see file and folder names, file types and sizes. Two exceptions: accounts from before 28 December 2026 send their password one more time, at their first login after that date. And our hosted MCP server receives your master key if you use it, so run the MCP server yourself to avoid that.",
+    a: "No. Files are encrypted in your browser with AES-256-GCM before upload, and the web app doesn't send us your password or master key. We can see file and folder names, file types and sizes. Two exceptions: accounts from before 28 December 2026 send their password at their first login after that date, and in rare cases for longer (see section 3). And our hosted MCP server receives your master key if you use it, so run the MCP server yourself to avoid that.",
   },
   {
     q: "What encryption does BitAtlas use?",
@@ -138,7 +138,7 @@ export default function SecurityWhitepaper() {
         <H2>2. Cryptographic Architecture</H2>
         <H3>Design Principles</H3>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-6">
-          <li><strong className="text-ink-900">Zero-knowledge:</strong> The web app sends us neither your password, nor your master key, nor the contents of your files. The exceptions are listed under Logging In and Threat Model.</li>
+          <li><strong className="text-ink-900">Zero-knowledge:</strong> The web app sends us neither your password, nor your master key, nor the contents of your files. Sections 3 and 6 list the exceptions.</li>
           <li><strong className="text-ink-900">Client-side cryptography:</strong> All encryption and decryption occurs locally — in the browser (Web Crypto API) or in the agent runtime (Node.js crypto).</li>
           <li><strong className="text-ink-900">Defense in depth:</strong> TLS 1.3 in transit, AES-256-GCM at rest, and separate keys for logging in and for encryption. The server stores only a bcrypt hash of the login key.</li>
           <li><strong className="text-ink-900">Minimal trust:</strong> The database and storage hold encrypted files, encrypted keys and metadata such as file names.</li>
@@ -183,7 +183,7 @@ export default function SecurityWhitepaper() {
         <Code>{"Password + salt → PBKDF2-SHA256 (600,000 iterations) → Stretched key\nStretched key → HKDF-SHA256 → Login key\n  → Sent to the server, which stores only its bcrypt hash\n  → Cannot be turned back into the stretched key"}</Code>
         <H3>Protecting Your Files (client-side only)</H3>
         <Code>{"Stretched key → HKDF-SHA256 → Wrapping key\n  → Never leaves the browser\nWrapping key → decrypts → 256-bit Master Key\n  → The server stores it only in encrypted form"}</Code>
-        <P>If our database is stolen, the attacker still has to guess your password, and each guess costs them 600,000 rounds. A long, unique password makes that impractical. Accounts created before 28 December 2026 move to this design at their next login. That login sends the password one last time, because the server has no other way to check it. Until then, and for a limited time afterwards, a guess against those accounts costs 100,000 rounds. Passwords of 72 characters or more may take an extra login to move.</P>
+        <P>If our database is stolen, the attacker still has to guess your password, and each guess costs them 600,000 rounds. A long, unique password makes that impractical. Accounts created before 28 December 2026 move to this design at their next login. That login sends the password one last time, because the server has no other way to check it. Until then, and for a limited time afterwards, a guess against those accounts costs 100,000 rounds. Very long passwords (72 bytes or more) move only once your browser has opened all the files in the account with them. Until then, each login sends the password.</P>
         <H3>Per-File Key Architecture</H3>
         <P>Each file gets its own randomly generated 256-bit AES-GCM key. This per-file key is then encrypted (&ldquo;wrapped&rdquo;) with the owner&apos;s master key. The wrapped key is stored server-side alongside the encrypted blob. This design means:</P>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-4">
