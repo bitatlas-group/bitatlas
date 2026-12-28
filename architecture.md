@@ -19,29 +19,19 @@ BitAtlas uses a **client-side encryption architecture** where all encryption and
 
 ## 2. Encryption Design
 
-### 2.1 Key Derivation Flow
+### 2.1 Account Keys
 
 ```
-User enters password
-        ↓
-PBKDF2-SHA256 (100,000 iterations) + salt
-        ↓
-Master Key (256-bit AES-GCM)
-        ↓
-Used to encrypt/decrypt individual file keys
+Password + login salt → PBKDF2-SHA256 (600,000 iterations) → Stretched key (stays local)
+        ├─ HKDF → Login key     → sent to the server, which stores its bcrypt hash
+        └─ HKDF → Wrapping key  (stays local)
+                       ↓ decrypts
+                  Master key (256-bit AES-GCM, stored on the server only in encrypted form)
+                       ↓ encrypts and decrypts
+                  Individual file keys
 ```
 
-**Password → Login Hash (for authentication):**
-```
-User password + salt → bcrypt (10 rounds) → Password hash (stored in DB)
-```
-
-**Password → Master Key (for encryption):**
-```
-User password + user-specific salt → PBKDF2-SHA256 (100k iterations) → Master key (never sent to server)
-```
-
-**Important**: These are **separate processes**. The login hash is stored server-side for authentication. The master key is derived client-side and never leaves the local environment.
+New accounts never send the password, the wrapping key or the master key to the server. Older accounts send the password once more when they are upgraded. See [docs/account-keys.md](docs/account-keys.md) for the full design, the upgrade of older accounts and the known limits.
 
 ### 2.2 File Encryption Flow
 
@@ -67,7 +57,7 @@ User password + user-specific salt → PBKDF2-SHA256 (100k iterations) → Maste
    - Presigned URL to the encrypted blob.
    - ownerEncryptedKey, IV, authTag, and relevant IVs for keys.
 3. Client:
-   a. Decrypt ownerEncryptedKey using the derived master key → file key.
+   a. Decrypt ownerEncryptedKey using the master key → file key.
    b. Download the encrypted blob.
    c. Decrypt the blob using the file key, IV, and authTag → plaintext file.
 4. Render in UI or process by Agent.
@@ -79,7 +69,7 @@ User password + user-specific salt → PBKDF2-SHA256 (100k iterations) → Maste
 
 ### 3.1 Cryptography
 - **AES-256-GCM**: Industry standard for authenticated encryption. Provides both confidentiality and integrity.
-- **PBKDF2-SHA256**: For key derivation from passwords, using 100,000 iterations.
+- **PBKDF2-SHA256 and HKDF-SHA256**: For key derivation from passwords, using 600,000 iterations.
 - **Web Crypto API**: Native browser support for cryptographic operations.
 - **Node.js Crypto**: For server-side (where keys are NOT present) and MCP server operations.
 
@@ -95,8 +85,8 @@ User password + user-specific salt → PBKDF2-SHA256 (100k iterations) → Maste
 BitAtlas is natively designed for the **Model Context Protocol (MCP)**. This allows AI agents to interact with your secure vault while maintaining the zero-knowledge guarantee.
 
 1. **Authentication**: The agent uses an API key to communicate with the BitAtlas backend.
-2. **Decryption**: The agent must be provided with the user's derived master key (or a session-specific derived key) to perform decryption operations locally within its environment.
-3. **Security Boundaries**: The master key stays with the agent's runtime and is never sent back to the BitAtlas servers.
+2. **Decryption**: The agent must be provided with the user's master key (shown in Settings) to perform decryption operations locally within its environment.
+3. **Security Boundaries**: When you run the MCP server yourself, the master key stays with the agent's runtime. The hosted MCP server receives it with each request.
 
 ---
 

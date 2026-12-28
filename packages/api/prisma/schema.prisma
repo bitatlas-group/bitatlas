@@ -11,8 +11,20 @@ model User {
   id                  String    @id @default(uuid()) @db.Uuid
   email               String    @unique @db.VarChar(255)
   emailVerified       Boolean   @default(false) @map("email_verified")
-  passwordHash        String    @db.VarChar(255) @map("password_hash")
-  encryptionSalt      String    @db.VarChar(255) @map("encryption_salt")
+
+  // How this account signs in. 1: the server checks the password itself.
+  // 2: the server only sees a login key derived from it. See docs/account-keys.md.
+  authVersion         Int       @default(1) @map("auth_version")
+  // Version 1. Kept on upgraded accounts until a rollback is no longer needed.
+  passwordHash        String?   @db.VarChar(255) @map("password_hash")
+  encryptionSalt      String?   @db.VarChar(255) @map("encryption_salt")
+  // Version 2
+  loginSalt           String?   @db.VarChar(64) @map("login_salt")
+  kdfIterations       Int?      @map("kdf_iterations")
+  loginKeyHash        String?   @db.VarChar(255) @map("login_key_hash")
+  wrappedMasterKey    String?   @db.VarChar(64) @map("wrapped_master_key")
+  wrappedMasterKeyIv  String?   @db.VarChar(16) @map("wrapped_master_key_iv")
+
   emergencySalt       String?   @db.VarChar(255) @map("emergency_salt")
   plan                String    @default("free") @db.VarChar(20)
   storageUsedBytes    BigInt    @default(0) @map("storage_used_bytes")

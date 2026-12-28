@@ -25,6 +25,8 @@ jobs:
         run: npx eslint .
       - name: Type Check
         run: npx tsc --noEmit
+      - name: Test
+        run: npm test
       - name: Build
         run: npx next build
         env:

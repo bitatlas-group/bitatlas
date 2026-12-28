@@ -16,6 +16,13 @@ export function errorHandler(
     return;
   }
 
+  // Malformed JSON. Not logged: the error holds the raw body, which can contain a
+  // password.
+  if (err instanceof SyntaxError && 'type' in err && err.type === 'entity.parse.failed') {
+    res.status(400).json({ error: 'Invalid request body' });
+    return;
+  }
+
   if (err instanceof Error) {
     // Always log errors — including production. Silent 500s are invisible.
     logger.error({ err, message: err.message, stack: err.stack }, '[Error Handler]');

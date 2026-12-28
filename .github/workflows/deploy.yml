@@ -16,7 +16,7 @@ jobs:
           host: ${{ secrets.SSH_HOST }}
           username: ${{ secrets.SSH_USERNAME }}
           key: ${{ secrets.SSH_KEY }}
-          command_timeout: 15m
+          command_timeout: 30m # a build without cached images takes about 14 minutes
           script_stop: true
           script: |
             set -euo pipefail
@@ -31,10 +31,13 @@ jobs:
             # This ensures correct network (bitatlas_internal), health checks,
             # and dependency ordering are applied.
             docker compose -f docker-compose.prod.yml build api web mcp
-            docker compose -f docker-compose.prod.yml up -d --force-recreate api web mcp
 
-            # Run database migrations
-            docker compose -f docker-compose.prod.yml exec -T api npx prisma migrate deploy || echo "Migration skipped (first run or already applied)"
+            # Migrate with the new image before the new version starts. If this fails,
+            # the deploy stops here and the old version keeps running. Migrations must
+            # therefore work with the previous release too.
+            docker compose -f docker-compose.prod.yml run --rm -T api npx prisma migrate deploy
+
+            docker compose -f docker-compose.prod.yml up -d --force-recreate api web mcp
 
             # Wait for API to become healthy (up to 60s)
             echo "Waiting for API health..."

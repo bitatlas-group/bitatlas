@@ -28,7 +28,7 @@
         },
         {
           "name": "BITATLAS_MASTER_KEY",
-          "description": "Your hex-encoded 256-bit master key (64 hex chars). Required for file upload and download. Derived from your password client-side — never sent to BitAtlas servers.",
+          "description": "Your hex-encoded 256-bit master key (64 hex chars). Required for file upload and download. Copy it from https://bitatlas.com/vault/settings. This local server never sends it to BitAtlas.",
           "isRequired": false,
           "format": "string",
           "isSecret": true

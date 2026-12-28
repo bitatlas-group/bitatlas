@@ -11,7 +11,7 @@ vi.hoisted(() => {
 
 vi.mock('../middleware/rateLimit', () => {
   const pass = (_req: unknown, _res: unknown, next: () => void) => next();
-  return { generalRateLimit: pass, authRateLimit: pass, uploadRateLimit: pass, shareResolveRateLimit: pass };
+  return { generalRateLimit: pass, authRateLimit: pass, preloginRateLimit: pass, uploadRateLimit: pass, shareResolveRateLimit: pass };
 });
 
 vi.mock('../db/client', () => ({

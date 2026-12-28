@@ -144,7 +144,7 @@ export function requireSession(req: Request, res: Response, next: NextFunction):
     next();
     return;
   }
-  res.status(403).json({ error: 'Sign in to manage API keys. An API key cannot do this.' });
+  res.status(403).json({ error: 'Sign in to do this. An API key cannot.' });
 }
 
 export function requirePermission(permission: string) {

@@ -12,7 +12,7 @@
     "bitatlasMasterKey": {
       "type": "string",
       "title": "Master Encryption Key",
-      "description": "Hex-encoded 256-bit master key (64 hex chars). Required for file upload and download. Derived from your password client-side — never sent to BitAtlas servers.",
+      "description": "Hex-encoded 256-bit master key (64 hex chars). Required to download files and create share links. Copy it from https://bitatlas.com/vault/settings. This hosted server receives the key with each request in order to decrypt. To keep it on your own machine, run npx @bitatlas/mcp-server instead.",
       "x-from": { "header": "x-bitatlas-master-key" }
     }
   }

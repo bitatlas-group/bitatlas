@@ -1,5 +1,10 @@
 /**
  * Key Derivation Module
+ *
+ * NOTE: deriveMasterKey() matches only BitAtlas accounts created before 28 December
+ * 2026. Newer accounts have a random master key, shown in Settings. See
+ * docs/account-keys.md.
+ *
  * Handles password-to-key derivation for encryption
  *
  * Security: Uses PBKDF2 with 100,000 iterations

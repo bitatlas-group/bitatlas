@@ -18,6 +18,16 @@ export const authRateLimit = rateLimit({
   skipSuccessfulRequests: true,
 });
 
+// Tells the browser how to log in. Successful logins count here too, so allow more
+// than authRateLimit does: several people can share one address.
+export const preloginRateLimit = rateLimit({
+  windowMs: config.RATE_LIMIT_WINDOW_MS,
+  max: config.AUTH_RATE_LIMIT_MAX * 4,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts, please try again later' },
+});
+
 export const uploadRateLimit = rateLimit({
   windowMs: 60 * 1000,
   max: 30,
