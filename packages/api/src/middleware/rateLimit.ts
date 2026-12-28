@@ -18,6 +18,15 @@ export const authRateLimit = rateLimit({
   skipSuccessfulRequests: true,
 });
 
+// Tells the browser how to log in, so it is needed once per attempt
+export const preloginRateLimit = rateLimit({
+  windowMs: 60 * 1000,
+  max: 20,
+  standardHeaders: true,
+  legacyHeaders: false,
+  message: { error: 'Too many authentication attempts, please try again later' },
+});
+
 export const uploadRateLimit = rateLimit({
   windowMs: 60 * 1000,
   max: 30,

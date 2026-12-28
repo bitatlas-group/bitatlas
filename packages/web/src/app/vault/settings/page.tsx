@@ -264,6 +264,7 @@ function MasterKeySection() {
       <p className="text-[14px] text-ink-500 mb-6">
         Agents need this key as <code className="font-mono">BITATLAS_MASTER_KEY</code> to encrypt and decrypt files.
         Anyone who has it and can reach your files can read them all, so give it only to agents you trust.
+        If an agent already has a different key, keep that key: files made with it can&apos;t be opened with this one.
       </p>
 
       <div className="bg-white border border-ink-100 rounded-2xl p-5 shadow-sm">

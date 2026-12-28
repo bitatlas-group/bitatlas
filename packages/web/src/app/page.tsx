@@ -71,7 +71,7 @@ const FAQ = [
   },
   {
     q: "Can the server read my files?",
-    a: "No. BitAtlas encrypts files in your browser with AES-256-GCM before upload. The server only ever stores ciphertext — it cannot read your file contents, and it never receives your password.",
+    a: "No. BitAtlas encrypts files in your browser with AES-256-GCM before upload. The server only ever stores ciphertext — it cannot read your file contents. Logging in doesn't send us your password either.",
   },
   {
     q: "How do I give an AI agent scoped file access?",

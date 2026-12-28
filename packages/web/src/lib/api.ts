@@ -175,7 +175,7 @@ export const authApi = {
 
   /** Sign in to a version 1 account and move it to version 2. The only request that sends a password. */
   loginAndUpgrade: (email: string, password: string, upgrade: AccountKeys, keyConfirmed = false) =>
-    request<AuthResponse | { confirmWith: Pick<VaultFile, 'ownerEncryptedKey' | 'ownerIv'>[] }>('/auth/login', {
+    request<AuthResponse & { confirmWith?: Pick<VaultFile, 'ownerEncryptedKey' | 'ownerIv'>[] }>('/auth/login', {
       method: 'POST',
       body: JSON.stringify({ email, password, upgrade, keyConfirmed }),
     }),

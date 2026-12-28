@@ -36,7 +36,7 @@ function Code({ children }: { children: React.ReactNode }) {
 const FAQ = [
   {
     q: "Can BitAtlas read my files?",
-    a: "No. Files are encrypted in your browser with AES-256-GCM before upload, and we never receive your password or your master key. We can see file and folder names, file types and sizes. If you use our hosted MCP server, your master key is sent to it, so run the MCP server yourself to avoid that.",
+    a: "No. Files are encrypted in your browser with AES-256-GCM before upload, and the web app doesn't send us your password or master key. We can see file and folder names, file types and sizes. Two exceptions: accounts from before 28 December 2026 send their password one more time, at their first login after that date. And our hosted MCP server receives your master key if you use it, so run the MCP server yourself to avoid that.",
   },
   {
     q: "What encryption does BitAtlas use?",
@@ -44,7 +44,7 @@ const FAQ = [
   },
   {
     q: "What happens to my data if I forget my password?",
-    a: "Your master key is stored encrypted with a key only your password can produce, so there is no password reset that recovers data. You can save the master key from Settings as a backup. This is the deliberate cost of zero-knowledge: only you can decrypt your files.",
+    a: "Your master key is stored encrypted with a key only your password can produce, so there is no password reset that recovers data. Saving the master key from Settings is not a full backup: to reach your files with it, you also need a working API key. This is the deliberate cost of zero-knowledge: only you can decrypt your files.",
   },
   {
     q: "Where is my data stored?",
@@ -138,7 +138,7 @@ export default function SecurityWhitepaper() {
         <H2>2. Cryptographic Architecture</H2>
         <H3>Design Principles</H3>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-6">
-          <li><strong className="text-ink-900">Zero-knowledge:</strong> The server never receives your password, your master key or the contents of your files.</li>
+          <li><strong className="text-ink-900">Zero-knowledge:</strong> The web app sends us neither your password, nor your master key, nor the contents of your files. The exceptions are listed under Logging In and Threat Model.</li>
           <li><strong className="text-ink-900">Client-side cryptography:</strong> All encryption and decryption occurs locally — in the browser (Web Crypto API) or in the agent runtime (Node.js crypto).</li>
           <li><strong className="text-ink-900">Defense in depth:</strong> TLS 1.3 in transit, AES-256-GCM at rest, and separate keys for logging in and for encryption. The server stores only a bcrypt hash of the login key.</li>
           <li><strong className="text-ink-900">Minimal trust:</strong> The database and storage hold encrypted files, encrypted keys and metadata such as file names.</li>
@@ -183,7 +183,7 @@ export default function SecurityWhitepaper() {
         <Code>{"Password + salt → PBKDF2-SHA256 (600,000 iterations) → Stretched key\nStretched key → HKDF-SHA256 → Login key\n  → Sent to the server, which stores only its bcrypt hash\n  → Cannot be turned back into the stretched key"}</Code>
         <H3>Protecting Your Files (client-side only)</H3>
         <Code>{"Stretched key → HKDF-SHA256 → Wrapping key\n  → Never leaves the browser\nWrapping key → decrypts → 256-bit Master Key\n  → The server stores it only in encrypted form"}</Code>
-        <P>If our database is stolen, the attacker still has to guess your password, and each guess costs them 600,000 rounds. A long, unique password makes that impractical. Accounts created before 28 December 2026 move to this design at their next login. That login sends the password one last time, because the server has no other way to check it. For a limited time we also keep the old login data for those accounts, which was protected with 100,000 rounds.</P>
+        <P>If our database is stolen, the attacker still has to guess your password, and each guess costs them 600,000 rounds. A long, unique password makes that impractical. Accounts created before 28 December 2026 move to this design at their next login. That login sends the password one last time, because the server has no other way to check it. Until then, and for a limited time afterwards, a guess against those accounts costs 100,000 rounds. Passwords of 72 characters or more may take an extra login to move.</P>
         <H3>Per-File Key Architecture</H3>
         <P>Each file gets its own randomly generated 256-bit AES-GCM key. This per-file key is then encrypted (&ldquo;wrapped&rdquo;) with the owner&apos;s master key. The wrapped key is stored server-side alongside the encrypted blob. This design means:</P>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-4">
@@ -235,10 +235,10 @@ export default function SecurityWhitepaper() {
         <div className="space-y-5">
           {[
             { threat: "Server breach (database exfiltration)", impact: "Metadata only", reason: "The attacker gets encrypted files, encrypted keys and metadata such as file names. To open a file they have to guess the owner's password, and each guess is deliberately slow." },
-            { threat: "Attacker controls our web server",      impact: "Partly mitigated", reason: "The web app doesn't send us passwords or master keys, so they can't be intercepted on our server. But an attacker who changed the code of the web app itself could steal a password as it is typed. Every web app has this limit. Running the MCP server yourself avoids it." },
-            { threat: "Insider threat (rogue employee)",       impact: "Metadata only", reason: "No BitAtlas employee has access to passwords or master keys, and our server never handles the contents of your files. The hosted MCP server is the exception: it uses the master key you send it." },
+            { threat: "Attacker controls our web server",      impact: "Partly mitigated", reason: "The web app doesn't normally send us passwords or master keys, so an attacker who only reads traffic on our server doesn't get them. The one-time login of an older account is the exception. An attacker who changed the web app or its login service could also trick browsers into revealing a password. Every web app has this limit. Running the MCP server yourself avoids it." },
+            { threat: "Insider threat (rogue employee)",       impact: "Metadata only", reason: "Our database holds no passwords and no readable master keys, and our storage holds only encrypted files. The hosted MCP server is the exception: it uses the master key you send it." },
             { threat: "Government subpoena / court order",     impact: "Encrypted data only", reason: "We can hand over encrypted files and metadata such as file names. We don't have the password or master key needed to decrypt the files." },
-            { threat: "Man-in-the-middle attack",              impact: "Mitigated",reason: "TLS 1.3 for all connections. Even if TLS is compromised, file contents are already encrypted with AES-256-GCM, and your password is not in the traffic." },
+            { threat: "Man-in-the-middle attack",              impact: "Mitigated",reason: "TLS for all connections, and file contents are encrypted with AES-256-GCM before they are sent. Someone who broke TLS could still tamper with the web app or its login service." },
             { threat: "Compromised agent runtime",             impact: "Scoped",   reason: "If an agent's environment is compromised, the attacker gains access to the master key in memory and can decrypt files the agent has access to. This is bounded by API key scoping and session expiry." },
             { threat: "Weak password",                         impact: "User responsibility", reason: "PBKDF2 with 600,000 iterations slows down guessing, but can't save a weak password. We ask for at least 12 characters. Use a long one that you don't use anywhere else." },
           ].map((item) => (

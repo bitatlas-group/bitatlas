@@ -6,6 +6,7 @@ import request from 'supertest';
 vi.mock('../middleware/rateLimit', () => ({
   generalRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
   authRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
+  preloginRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
   uploadRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
   shareResolveRateLimit: (_req: unknown, _res: unknown, next: () => void) => next(),
 }));
@@ -91,6 +92,7 @@ vi.mock('bcryptjs', () => ({
 import { app } from '../app';
 import { prisma } from '../db/client';
 import { redis } from '../services/redis';
+import { logger } from '../services/logger';
 import bcrypt from 'bcryptjs';
 import {
   accountKeys,
@@ -271,6 +273,18 @@ describe('POST /auth/login', () => {
     expect(vi.mocked(bcrypt.compare)).not.toHaveBeenCalled();
   });
 
+  it('does not log an unreadable body, which could hold a password', async () => {
+    const error = vi.spyOn(logger, 'error');
+    const res = await request(app)
+      .post('/auth/login')
+      .set('Content-Type', 'application/json')
+      .send('{"password":"hunter2",}');
+
+    expect(res.status).toBe(400);
+    expect(JSON.stringify(res.body)).not.toContain('hunter2');
+    expect(error).not.toHaveBeenCalled();
+  });
+
   it('returns 400 when the login key is missing', async () => {
     const res = await request(app).post('/auth/login').send({ email: TEST_EMAIL });
 
@@ -333,11 +347,15 @@ describe('POST /auth/login — upgrading a version 1 account', () => {
     expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
   });
 
-  it('refuses the password of an account that is already version 2', async () => {
-    vi.mocked(prisma.user.findUnique).mockResolvedValue({ ...mockUserV2, passwordHash: mockUser.passwordHash });
-    const res = await request(app).post('/auth/login').send(upgradeBody);
+  it('never checks the password of an account that is already version 2, or unknown', async () => {
+    for (const user of [{ ...mockUserV2, passwordHash: mockUser.passwordHash }, null]) {
+      vi.mocked(prisma.user.findUnique).mockResolvedValue(user);
+      const res = await request(app).post('/auth/login').send(upgradeBody);
 
-    expect(res.status).toBe(401);
+      expect(res.status).toBe(409);
+      expect(res.body.accessToken).toBeUndefined();
+    }
+    expect(vi.mocked(bcrypt.compare)).not.toHaveBeenCalled();
     expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
   });
 
@@ -345,23 +363,30 @@ describe('POST /auth/login — upgrading a version 1 account', () => {
     const longBody = { ...upgradeBody, password: 'x'.repeat(72) };
     const fileKey = { ownerEncryptedKey: 'a2V5', ownerIv: 'aXY=' };
 
-    it('asks the browser to prove its key first, and changes nothing', async () => {
+    it('signs in without upgrading, and asks the browser to prove its key', async () => {
       vi.mocked(prisma.file.findMany).mockResolvedValue([fileKey] as never);
       const res = await request(app).post('/auth/login').send(longBody);
 
-      expect(res.body).toEqual({ confirmWith: [fileKey] });
+      expect(res.status).toBe(200);
+      expect(res.body.confirmWith).toEqual([fileKey]);
+      expect(res.body.accessToken).toBeDefined();
       expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
-      expect(vi.mocked(redis.setex)).not.toHaveBeenCalled();
     });
 
-    it('upgrades once the key is confirmed, or when there are no files to lose', async () => {
-      vi.mocked(prisma.file.findMany).mockResolvedValue([fileKey] as never);
-      const confirmed = await request(app).post('/auth/login').send({ ...longBody, keyConfirmed: true });
-      expect(confirmed.body.accessToken).toBeDefined();
-
+    it('does not upgrade an account without files either, because nothing confirms the password', async () => {
       vi.mocked(prisma.file.findMany).mockResolvedValue([]);
-      const empty = await request(app).post('/auth/login').send(longBody);
-      expect(empty.body.accessToken).toBeDefined();
+      const res = await request(app).post('/auth/login').send(longBody);
+
+      expect(res.body).toMatchObject({ confirmWith: [], accessToken: expect.any(String) });
+      expect(vi.mocked(prisma.user.updateMany)).not.toHaveBeenCalled();
+    });
+
+    it('upgrades once the key is confirmed', async () => {
+      const res = await request(app).post('/auth/login').send({ ...longBody, keyConfirmed: true });
+
+      expect(res.body.confirmWith).toBeUndefined();
+      expect(res.body.accessToken).toBeDefined();
+      expect(vi.mocked(prisma.user.updateMany)).toHaveBeenCalledTimes(1);
     });
 
     it('sends no file keys when the password is wrong', async () => {

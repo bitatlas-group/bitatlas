@@ -44,21 +44,19 @@ async function signIn(email: string, password: string): Promise<{ session: AuthR
 
   if (prelogin.authVersion === 1) {
     const { keys, masterKey } = await upgradeAccountKeys(password, prelogin.encryptionSalt);
-    let session = await authApi.loginAndUpgrade(email, password, keys);
+    const session = await authApi.loginAndUpgrade(email, password, keys);
+    if (!session.confirmWith) return { session, masterKey };
 
-    if ('confirmWith' in session) {
-      // The server can't check the end of a long password. If our key opens a file, it was right.
-      const opened = await Promise.allSettled(
-        session.confirmWith.map((file) => unwrapRawFileKey(file.ownerEncryptedKey, file.ownerIv, masterKey))
-      );
-      if (opened.some((result) => result.status === 'fulfilled')) {
-        session = await authApi.loginAndUpgrade(email, password, keys, true);
-      }
-      if ('confirmWith' in session) {
-        throw new Error('That password does not open your files, so nothing was changed. Check the end of it and try again.');
-      }
-    }
-    return { session, masterKey };
+    // The server can't check the end of a very long password, so it signed us in
+    // without upgrading. If our key opens a file, the password was right: upgrade now.
+    const opened = await Promise.allSettled(
+      session.confirmWith.map((file) => unwrapRawFileKey(file.ownerEncryptedKey, file.ownerIv, masterKey))
+    );
+    const confirmed = opened.some((result) => result.status === 'fulfilled');
+    return {
+      session: confirmed ? await authApi.loginAndUpgrade(email, password, keys, true) : session,
+      masterKey,
+    };
   }
 
   const { loginKey, wrappingKey } = await derivePasswordKeys(password, prelogin.loginSalt, prelogin.kdfIterations);

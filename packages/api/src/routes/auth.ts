@@ -12,10 +12,16 @@ import {
   requireAuth,
   requireSession,
 } from '../middleware/auth';
-import { authRateLimit } from '../middleware/rateLimit';
+import { authRateLimit, preloginRateLimit } from '../middleware/rateLimit';
 import { config } from '../config';
 
 const router = Router();
+
+// Responses here hold tokens, salts and encrypted keys
+router.use((_req, res, next) => {
+  res.set('Cache-Control', 'no-store');
+  next();
+});
 
 /** What the browser derives from the password, and the master key it encrypted. */
 const accountKeysSchema = z.object({
@@ -52,6 +58,8 @@ const RELOAD = {
   error: 'Page out of date',
   message: 'BitAtlas has been updated. Reload this page and try again.',
 };
+
+const ALREADY_UPGRADED = { error: 'Your account was just updated. Please sign in again.' };
 
 async function startSession(user: { id: string; email: string }) {
   const sessionId = uuidv4();
@@ -117,7 +125,7 @@ router.post('/register', authRateLimit, async (req: Request, res: Response): Pro
 });
 
 // POST /auth/prelogin — what the browser needs to derive its login key
-router.post('/prelogin', async (req: Request, res: Response): Promise<void> => {
+router.post('/prelogin', preloginRateLimit, async (req: Request, res: Response): Promise<void> => {
   const parsed = emailSchema.safeParse(req.body);
   if (!parsed.success) {
     res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
@@ -137,7 +145,7 @@ router.post('/prelogin', async (req: Request, res: Response): Promise<void> => {
 
   res.json({
     authVersion: 2,
-    // Unknown emails get a stable made-up salt, so they look like real accounts.
+    // Unknown emails get a stable made-up salt, so they look like version 2 accounts.
     loginSalt: user?.loginSalt
       ?? crypto.createHmac('sha256', config.JWT_SECRET).update(`prelogin:${email}`).digest('hex'),
     kdfIterations: user?.kdfIterations ?? 600_000,
@@ -175,9 +183,16 @@ router.post('/login', authRateLimit, async (req: Request, res: Response): Promis
     },
   });
 
+  // Nothing to upgrade: another tab or device was faster. The browser starts over.
+  // Unknown emails get the same answer, so it does not reveal who has an account.
+  if ('upgrade' in parsed.data && user?.authVersion !== 1) {
+    res.status(409).json(ALREADY_UPGRADED);
+    return;
+  }
+
   // Each account version accepts only its own kind of secret.
   const [secret, hash] = 'upgrade' in parsed.data
-    ? [parsed.data.password, user?.authVersion === 1 ? user.passwordHash : null]
+    ? [parsed.data.password, user?.passwordHash]
     : [parsed.data.loginKey, user?.authVersion === 2 ? user.loginKeyHash : null];
 
   // Always run bcrypt compare to prevent timing attacks
@@ -187,22 +202,29 @@ router.post('/login', authRateLimit, async (req: Request, res: Response): Promis
     return;
   }
 
+  const profile = {
+    id: user.id,
+    email: user.email,
+    plan: user.plan,
+    storageUsedBytes: user.storageUsedBytes.toString(),
+    storageLimitBytes: user.storageLimitBytes.toString(),
+    createdAt: user.createdAt,
+  };
+
   let { wrappedMasterKey, wrappedMasterKeyIv } = user;
   if ('upgrade' in parsed.data) {
     // bcrypt can't tell if the end of a long password was mistyped. Upgrading then
-    // would save the wrong master key and lose the files, so have the browser
-    // prove that its key opens one of them first.
+    // would save the wrong master key and lock the owner out. So sign in the old way
+    // and send some file keys: the browser asks again once it has opened one.
     if (Buffer.byteLength(parsed.data.password) >= BCRYPT_MAX_BYTES && !parsed.data.keyConfirmed) {
       const confirmWith = await prisma.file.findMany({
         where: { userId: user.id, deletedAt: null },
         select: { ownerEncryptedKey: true, ownerIv: true },
-        orderBy: { createdAt: 'asc' },
-        take: 50,
+        orderBy: { createdAt: 'desc' },
+        take: 200,
       });
-      if (confirmWith.length > 0) {
-        res.json({ confirmWith });
-        return;
-      }
+      res.json({ user: profile, confirmWith, ...(await startSession(user)) });
+      return;
     }
 
     const { count } = await prisma.user.updateMany({
@@ -210,26 +232,13 @@ router.post('/login', authRateLimit, async (req: Request, res: Response): Promis
       data: await accountKeyColumns(parsed.data.upgrade),
     });
     if (count === 0) {
-      // Another tab or device upgraded it first, with different keys.
-      res.status(409).json({ error: 'Your account was just updated. Please sign in again.' });
+      res.status(409).json(ALREADY_UPGRADED);
       return;
     }
     ({ wrappedMasterKey, wrappedMasterKeyIv } = parsed.data.upgrade);
   }
 
-  res.json({
-    user: {
-      id: user.id,
-      email: user.email,
-      plan: user.plan,
-      storageUsedBytes: user.storageUsedBytes.toString(),
-      storageLimitBytes: user.storageLimitBytes.toString(),
-      createdAt: user.createdAt,
-    },
-    wrappedMasterKey,
-    wrappedMasterKeyIv,
-    ...(await startSession(user)),
-  });
+  res.json({ user: profile, wrappedMasterKey, wrappedMasterKeyIv, ...(await startSession(user)) });
 });
 
 // GET /auth/master-key — the encrypted master key, for showing it in Settings
@@ -240,7 +249,7 @@ router.get('/master-key', requireAuth, requireSession, async (req: Request, res:
   });
 
   if (user?.authVersion !== 2) {
-    res.status(409).json({ error: 'Sign out and sign in again first, so your account can be updated.' });
+    res.status(409).json({ error: 'Your account has not been updated yet. Sign out and sign in again. If that does not help, contact hello@bitatlas.com.' });
     return;
   }
 

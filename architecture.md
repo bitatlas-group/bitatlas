@@ -31,7 +31,7 @@ Password + login salt → PBKDF2-SHA256 (600,000 iterations) → Stretched key (
                   Individual file keys
 ```
 
-The server never receives the password, the wrapping key or the master key. See [docs/account-keys.md](docs/account-keys.md) for the full design, the upgrade of older accounts and the known limits.
+New accounts never send the password, the wrapping key or the master key to the server. Older accounts send the password once more when they are upgraded. See [docs/account-keys.md](docs/account-keys.md) for the full design, the upgrade of older accounts and the known limits.
 
 ### 2.2 File Encryption Flow
 
