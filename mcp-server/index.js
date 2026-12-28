@@ -322,7 +322,11 @@ const ACCOUNT_ONLY_TOOLS = new Set([
   'bitatlas_revoke_share',
 ]);
 
-function buildServer(creds = {}) {
+/**
+ * localFiles: whether tools may open files on this machine. Only right when the
+ * caller and the machine's owner are the same person, so http.js turns it off.
+ */
+function buildServer(creds = {}, { localFiles = true } = {}) {
 const API_URL = creds.apiUrl || process.env.BITATLAS_API_URL || DEFAULT_API_URL;
 // Public web origin used to assemble share links. The decryption key is appended
 // as a URL fragment locally, so it never reaches the API.
@@ -347,7 +351,7 @@ function fileOptions(args) {
 const api = buildApiClient(API_KEY, X402_WALLET_KEY, API_URL);
 
 const server = new Server(
-  { name: 'bitatlas-vault', version: '1.1.1' },
+  { name: 'bitatlas-vault', version: '1.1.2' },
   { capabilities: { tools: {} } }
 );
 
@@ -494,13 +498,19 @@ server.setRequestHandler(ListToolsRequestSchema, async () => ({
         required: ['share_id'],
       },
     },
-  ],
+  ].filter((tool) => localFiles || tool.name !== 'bitatlas_upload_file'),
 }));
 
 server.setRequestHandler(CallToolRequestSchema, async (request) => {
   const { name, arguments: args = {} } = request.params;
 
   try {
+    if (!localFiles && name === 'bitatlas_upload_file') {
+      throw new Error(
+        'Uploading is not available on the hosted server, because it cannot see your files. ' +
+        'Run the server on your own machine instead: npx -y @bitatlas/mcp-server'
+      );
+    }
     if (WALLET_MODE && ACCOUNT_ONLY_TOOLS.has(name)) {
       throw new Error(`${name} needs a BitAtlas account. Set BITATLAS_API_KEY to use it.`);
     }
