@@ -1,0 +1,137 @@
+---
+title: "Resuming Encrypted Agent Workflows Safely, with Notes on Temporal and LangGraph"
+description: "How to resume an AI agent workflow from encrypted checkpoints without repeating side effects or loading the wrong state, and which fields Temporal and LangGraph still store in plaintext."
+date: "2026-12-28"
+author: "BitAtlas Team"
+slug: "encrypted-agent-workflow-checkpointing-resume"
+keywords: ["agent workflows", "checkpointing", "encrypted state", "fault tolerance", "workflow resume"]
+readingTime: "6 min read"
+---
+
+Encrypting an agent checkpoint takes about twenty lines of code. Resuming from one correctly takes more thought, because the process that reads the checkpoint is usually not the one that wrote it, and it has no memory of what happened in between. Did the last tool call go through? Is another worker already on the job?
+
+Our earlier post on [encrypted agent state checkpointing](/blog/encrypted-agent-state-checkpointing) covered serialization and key management. This one is about the resume path, and about what changes when a workflow engine writes the checkpoints for you.
+
+## Bind each checkpoint to its place in the run
+
+AES-GCM tells you that a blob was produced with your key and hasn't been modified. It doesn't tell you that the blob belongs to this run, or to this step. A checkpoint from a different run under the same key will decrypt without an error.
+
+Additional authenticated data (AAD) fixes that. You pass the position in as AAD when encrypting, and pass the position you expect when decrypting. Any mismatch fails authentication.
+
+```typescript
+interface Position { runId: string; step: number; schema: number }
+interface Sealed { iv: Uint8Array<ArrayBuffer>; data: ArrayBuffer }
+
+const aad = (p: Position) =>
+  new TextEncoder().encode(JSON.stringify([p.runId, p.step, p.schema]));
+
+export async function seal(state: unknown, pos: Position, runKey: CryptoKey): Promise<Sealed> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const data = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad(pos) },
+    runKey,
+    new TextEncoder().encode(JSON.stringify(state)),
+  );
+  return { iv, data };
+}
+
+export async function unseal(blob: Sealed, expected: Position, runKey: CryptoKey) {
+  const plain = await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: blob.iv, additionalData: aad(expected) },
+    runKey,
+    blob.data,
+  );
+  return JSON.parse(new TextDecoder().decode(plain));
+}
+```
+
+## Keep a small pointer somewhere you trust
+
+AAD only helps if the resuming worker knows which step to expect. Asking the blob store for its latest object doesn't answer that, since a stale replica or a hostile host can return step 12 when the run had reached step 14. The old checkpoint is valid, so the agent redoes two steps of work.
+
+So keep one row per run in a database you control, holding the current step and the blob key. Write the blob first under a unique name, then move the pointer with a conditional update:
+
+```sql
+UPDATE agent_runs
+   SET step = 15, blob_key = $2
+ WHERE run_id = $1 AND step = 14;
+```
+
+If the process dies between the two writes, you're left with an orphaned blob to clean up later. If the update touches zero rows, another worker has already advanced the run and this one should stop. The row holds no sensitive content as long as the run ID is random.
+
+## Save the decision before you act on it
+
+Suppose an agent sends an email and crashes before saving the result. On resume it runs the step again. Ordinary retry logic would repeat the same request, but the model may word the email differently this time or pick another tool altogether.
+
+Splitting the step in two avoids this. Checkpoint what the model decided, then execute it. Here `save` seals the state and moves the pointer as described above.
+
+```typescript
+if (!state.pending) {
+  const pending = await model.nextToolCall(state);
+  state = { ...state, pending };
+  step += 1;
+  await save(state, step);   // commit the decision
+}
+
+const result = await callTool(state.pending, {
+  idempotencyKey: `${runId}:${step}`,
+});
+
+state = { ...state, pending: null, lastResult: result };
+step += 1;
+await save(state, step);     // commit the outcome
+```
+
+A worker that resumes with `pending` set skips the model and reissues the stored call with the same key. A stalled worker that wakes up late sends that key too, so a service that supports idempotency keys will treat both as one request. For tools that don't support them, look for evidence of the earlier call before repeating it. If you can't check, pause for a human.
+
+## Decide who is able to resume
+
+Key management decides whether unattended resume is possible at all. If the checkpoint key comes from a user's passphrase, a run that crashes at 3 a.m. stays down until the user returns. For sensitive data that can be the right choice.
+
+For background runs, generate a random key per run and wrap it with a root key that only your workers can use. When the run finishes, delete the wrapped key and every checkpoint from that run becomes unreadable. This only works if the wrapped key isn't sitting in the same backups as the checkpoints.
+
+## Temporal: payloads are covered, names are not
+
+Temporal records inputs and results in an event history and replays workflow code against it. You encrypt that history by supplying a `PayloadCodec` with `encode` and `decode` methods on both the Client and the Workers.
+
+Error messages and stack traces need an extra step. The default failure converter leaves them as plain text, and agent errors often quote the input that caused them.
+
+```typescript
+// failure-converter.ts
+import { DefaultFailureConverter } from '@temporalio/common';
+
+export const failureConverter = new DefaultFailureConverter({
+  encodeCommonAttributes: true,
+});
+```
+
+Point `failureConverterPath` in your data converter at that file. The codec then encrypts those fields too.
+
+[Temporal's documentation](https://docs.temporal.io/workflow-execution/workflowid-runid) says workflow IDs are stored in plain text and never pass through the codec. The same goes for workflow type, activity, signal and task queue names. Search attributes are also stored unencoded so that they can be indexed. An ID like `summarize-jane-doe-lab-results` gives away most of what you encrypted.
+
+Activities can run more than once, so they still need idempotency keys. Temporal suggests combining the workflow run ID with the activity ID for this. When you rotate codec keys, keep the old ones until the histories that used them have expired, or those workflows can't be replayed.
+
+## LangGraph: check your string fields
+
+LangGraph's checkpointers accept an `EncryptedSerializer`, and `EncryptedSerializer.from_pycryptodome_aes()` gives you AES in EAX mode with a key from `LANGGRAPH_AES_KEY`. The Postgres saver doesn't send everything through it, though.
+
+We ran a one-node graph with encryption enabled against Postgres 16, using `langgraph` 1.3.6, `langgraph-checkpoint` 4.4.2 and `langgraph-checkpoint-postgres` 3.3.0, then read the tables directly:
+
+| State or config value | In the database |
+|---|---|
+| Top-level list or dict | Encrypted |
+| Top-level string, such as `summary: str` | Plaintext in `checkpoints` |
+| `user_id` passed in `configurable` | Plaintext in `metadata` |
+| Custom `metadata` on the run config | Plaintext in `metadata` |
+
+The saver stores top-level strings, numbers and booleans inline in a JSONB column, which the serializer never touches. Nesting sensitive strings inside a dict was enough to get them encrypted in our test. To check your own schema, put a recognizable marker string in each field, run the graph and search a database dump for it.
+
+Two more behaviors matter on resume. A graph restarts from the beginning of the node where it stopped, so [LangGraph's docs](https://docs.langchain.com/oss/python/durable-execution) recommend wrapping each side effect in its own task. And with `durability="exit"`, state is only saved when the run ends, which leaves nothing to resume from after a hard crash.
+
+## Where BitAtlas fits
+
+BitAtlas is encrypted file storage. It can hold checkpoint blobs, but the pointer row and idempotency logic stay with you. When you run the [MCP server](https://github.com/bitatlas-group/bitatlas/tree/main/mcp-server) locally, `bitatlas_upload_file` encrypts a file with AES-256-GCM before it leaves the machine, and `bitatlas_get_file` downloads and decrypts it. If you pay per request with x402 instead of using an account, files last 30 days unless you renew them. The access token is also returned only once, so store it alongside the wrapped run key before you move the pointer.
+
+## Test it by killing it
+
+Run the workflow in a loop and kill the process at random points, including between the blob write and the pointer update, and between the tool call and the save that follows. Then count the side effects at the receiving end. A hundred interrupted runs that each send one email should produce exactly a hundred emails.
