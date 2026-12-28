@@ -36,10 +36,10 @@ const PILLARS = [
 ];
 
 const PRICING_OPS = [
-  { op: "Upload",     price: "$0.01" },
+  { op: "Upload",     price: "$0.02" },
   { op: "Download",   price: "$0.005" },
-  { op: "List files", price: "$0.001" },
   { op: "Renew 30d",  price: "$0.005" },
+  { op: "Delete",     price: "Free" },
 ];
 
 const PRICING_FEATURES = [

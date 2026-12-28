@@ -2,12 +2,14 @@
 title: "Anonymous Agent Storage: How AI Agents Pay for Encrypted Storage with USDC"
 description: "AI agents can now store encrypted files on BitAtlas without an account, API key, or identity — just a USDC payment on Base. Here's how zero-identity storage works with the x402 payment standard."
 date: "2026-04-06"
-tags: ["agent storage", "x402 payments", "anonymous cloud storage", "AI agent USDC", "zero knowledge", "MCP"]
+tags: ["agent storage", "x402 payments", "anonymous cloud storage", "AI agent USDC", "zero knowledge"]
 ---
+
+*Corrected in December 2026. An earlier version said the file ID was enough to retrieve a file. You also need the access token returned when you register it. The code examples and prices have been fixed too.*
 
 AI agents are proliferating fast. They run jobs, process documents, coordinate workflows — and they need a place to persist data. But here's the friction: every storage service asks for an account. An email. A credit card. A verified identity. That's fine for human users, but it's entirely the wrong model for autonomous software.
 
-BitAtlas now supports **anonymous agent storage via x402 payments**. An agent can store an encrypted file, retrieve it by ID, and leave — without ever creating an account, providing an email address, or storing credentials. The only requirement is a crypto wallet with a few cents of USDC on Base.
+BitAtlas now supports **anonymous agent storage via x402 payments**. An agent can store an encrypted file, retrieve it later, and leave — without ever creating an account, providing an email address, or managing an API key. The only requirement is a crypto wallet with a few cents of USDC on Base.
 
 ## The Problem: Storage Needs Identity
 
@@ -24,25 +26,27 @@ The right model for agent storage is **pay-to-use**: send a payment, get a stora
 [x402](https://x402.org) is an open HTTP payment standard built on top of the classic `402 Payment Required` status code. The flow is simple:
 
 ```
-Agent → GET /vault/files (no auth header)
+Agent → POST /vault/files/upload-url (no auth header)
       ← 402 Payment Required + payment instructions
-Agent → GET /vault/files + signed USDC payment
+Agent → POST /vault/files/upload-url + signed USDC payment
       ← 200 OK + response data
 ```
 
-The payment instructions are encoded in a `PAYMENT-REQUIRED` header. The agent signs a USDC transaction on Base (Coinbase's L2), includes the signature in a `PAYMENT-SIGNATURE` header, and retries. A third-party facilitator verifies and settles the payment on-chain. The whole round trip adds one extra HTTP request.
+The payment instructions are encoded in a `PAYMENT-REQUIRED` header. The agent signs a USDC payment authorization on Base (Coinbase's L2), includes the signature in a `PAYMENT-SIGNATURE` header, and retries. A third-party facilitator verifies and settles the payment on-chain. The whole round trip adds one extra HTTP request.
 
 Libraries like `@x402/fetch` make this transparent:
 
 ```typescript
-import { wrapFetch } from "@x402/fetch";
+import { wrapFetchWithPaymentFromConfig } from "@x402/fetch";
 import { ExactEvmScheme } from "@x402/evm/exact/client";
+import { privateKeyToAccount } from "viem/accounts";
 
-const evmScheme = new ExactEvmScheme(process.env.AGENT_WALLET_PRIVATE_KEY);
-const x402Fetch = wrapFetch(fetch, [evmScheme]);
+const account = privateKeyToAccount(process.env.AGENT_WALLET_PRIVATE_KEY as `0x${string}`);
 
-// This automatically handles 402 responses, signs payments, and retries
-const res = await x402Fetch("https://api.bitatlas.com/vault/files");
+// Handles 402 responses, signs payments, and retries
+const x402Fetch = wrapFetchWithPaymentFromConfig(fetch, {
+  schemes: [{ network: "eip155:8453", client: new ExactEvmScheme(account) }],
+});
 ```
 
 ## Zero Identity, Zero Knowledge
@@ -64,9 +68,10 @@ The server stores encrypted blobs and key ciphertext. Even if the storage backen
 - The wallet address that paid (pseudonymous — not linked to an identity)
 - An encrypted blob
 - Base64-encoded encryption metadata (also encrypted)
-- File size and MIME type
+- The file name you send, the file size and the MIME type
+- Connection details such as your IP address, as with any web service
 
-That's it. No name, no email, no account.
+There's no email and no account. File names aren't encrypted, so choose one that gives nothing away.
 
 ## How It Works: Storage Namespace
 
@@ -76,10 +81,12 @@ When an anonymous agent uploads a file:
 
 ```typescript
 // Step 1: Get a presigned upload URL ($0.01 USDC)
-const { uploadUrl, storageKey } = await x402Fetch("https://api.bitatlas.com/vault/files/upload-url", {
+const uploadRes = await x402Fetch("https://api.bitatlas.com/vault/files/upload-url", {
   method: "POST",
+  headers: { "Content-Type": "application/json" },
   body: JSON.stringify({ fileName: "agent-output.enc" }),
 });
+const { uploadUrl, storageKey } = await uploadRes.json();
 // storageKey = "x402-anon/550e8400-e29b-41d4-a716-446655440000"
 
 // Step 2: Upload the encrypted file directly to the presigned URL (free)
@@ -89,8 +96,9 @@ await fetch(uploadUrl, {
 });
 
 // Step 3: Register the file metadata ($0.01 USDC)
-const { id, expiresAt } = await x402Fetch("https://api.bitatlas.com/vault/files", {
+const registerRes = await x402Fetch("https://api.bitatlas.com/vault/files", {
   method: "POST",
+  headers: { "Content-Type": "application/json" },
   body: JSON.stringify({
     name: "agent-output.enc",
     storageKey,
@@ -101,10 +109,21 @@ const { id, expiresAt } = await x402Fetch("https://api.bitatlas.com/vault/files"
     authTag: "...",
   }),
 });
-// Returns file ID + expiry date (30 days from now)
+const { id, accessToken, expiresAt } = await registerRes.json();
+// expiresAt is 30 days from now
 ```
 
-The agent gets back a file ID and expiry timestamp. That file ID is the only thing needed to retrieve the file later.
+The agent gets back a file ID, an access token and an expiry timestamp. **Save the access token straight away.** It is returned only once, and the file can't be downloaded, renewed or deleted without it.
+
+To get the file back, send both:
+
+```typescript
+// $0.005 USDC
+const downloadRes = await x402Fetch(`https://api.bitatlas.com/vault/files/${id}/download-url`, {
+  headers: { "X-Access-Token": accessToken },
+});
+const { downloadUrl, encryptionMetadata } = await downloadRes.json();
+```
 
 ## Storage Lifecycle: 30-Day Expiry and Renewal
 
@@ -123,8 +142,9 @@ The expiry is included in every file response:
 To extend storage for another 30 days, agents call the renewal endpoint (costs $0.005 USDC):
 
 ```typescript
-await x402Fetch(`https://api.bitatlas.com/vault/files/${fileId}/renew`, {
+await x402Fetch(`https://api.bitatlas.com/vault/files/${id}/renew`, {
   method: "POST",
+  headers: { "X-Access-Token": accessToken },
 });
 ```
 
@@ -132,53 +152,25 @@ The renewal stacks on the existing expiry — so renewing before expiry is alway
 
 This model aligns cost with usage: agents pay for what they use, for as long as they use it. No idle fees, no minimum subscriptions, no surprise bills.
 
-## Stable Identity Across Requests
+## Finding Files Again
 
-One concern with anonymous storage is continuity. If each request is anonymous, how does an agent access files it uploaded previously?
+If each request is anonymous, how does an agent get back to files it uploaded earlier?
 
-The answer is: **the wallet is the identity**. The same wallet key that signs payments can encrypt all of an agent's files with a deterministic master key (derived from the wallet key using PBKDF2 or similar). As long as the agent uses the same wallet, it has the same encryption key and can retrieve any file it previously uploaded.
+It keeps two things for each file: the file ID and the access token. BitAtlas doesn't link files to the wallet that paid for them, so the same wallet can't list or recover them. If the token is lost, so is access to the file.
 
-This is the same model hardware wallets use: your mnemonic is your identity, your keys follow from it. No account server needed.
-
-## MCP Server x402 Mode
-
-BitAtlas ships an MCP server for AI agents using the Model Context Protocol. As of today, it supports x402 wallet-based payments as an alternative to API keys.
-
-Configure it with just a wallet private key:
-
-```json
-{
-  "mcpServers": {
-    "bitatlas": {
-      "command": "npx",
-      "args": ["-y", "@bitatlas/mcp-server"],
-      "env": {
-        "BITATLAS_WALLET_PRIVATE_KEY": "0xabc...",
-        "BITATLAS_MASTER_KEY": "your-64-hex-char-master-key"
-      }
-    }
-  }
-}
-```
-
-The MCP server automatically handles x402 payments — no API key, no account, no dashboard. The agent pays per request in USDC and gets full vault access.
-
-**Priority rules:**
-- If `BITATLAS_API_KEY` is set → use API key (free within quota)
-- If only `BITATLAS_WALLET_PRIVATE_KEY` is set → pay per request via x402
-- If neither → vault tools will warn but the server still starts (status checks work)
+The wallet can still help with encryption. An agent can derive its master key from the wallet key, so there is one less secret to store.
 
 ## Pricing
 
-All prices are in USDC on Base (Coinbase L2). Gas fees are roughly $0.001 per transaction.
+All prices are in USDC on Base (Coinbase L2). The facilitator pays the gas, so agents don't need any ETH.
 
 | Operation | Price |
 |-----------|-------|
 | Get upload URL | $0.01 |
 | Register file (30-day storage included) | $0.01 |
-| List files | $0.001 |
 | Get download URL | $0.005 |
 | Renew storage (+30 days) | $0.005 |
+| Delete file | Free |
 
 A typical agent workflow (upload → retrieve → delete over 30 days) costs about **$0.025 total** — less than a fraction of a cent per day.
 
@@ -190,12 +182,12 @@ Agents don't need accounts. They need storage. By combining:
 
 - **x402** for frictionless per-request payments
 - **AES-256-GCM** for client-side zero-knowledge encryption
-- **Wallet-derived identity** for continuity without registration
+- **Per-file access tokens** for retrieval without registration
 
-...we get a storage system that is genuinely native to how agents work. No human in the loop. No credential management. No privacy trade-offs.
+...we get a storage system that is genuinely native to how agents work. No human in the loop. No account to manage.
 
 This is storage the way the internet should have built it from the start.
 
 ---
 
-**Get started**: Install `@x402/fetch` and `@x402/evm`, fund a wallet with a few dollars of USDC on Base, and point it at `https://api.bitatlas.com`. The [x402 documentation](/docs/x402-payments) has a full quickstart.
+**Get started**: Install `@x402/fetch`, `@x402/evm` and `viem`, fund a wallet with a few dollars of USDC on Base, and point it at `https://api.bitatlas.com`. The [x402 documentation](https://github.com/bitatlas-group/bitatlas/blob/main/docs/x402-payments.md) has a full quickstart.
