@@ -1,5 +1,6 @@
 import { prisma } from '../db/client';
 import { deleteObject } from './storage';
+import { eraseDeletedAccountFiles } from './accountDeletion';
 import { logger } from './logger';
 
 /**
@@ -66,23 +67,22 @@ export async function cleanupExpiredFiles(): Promise<{ deleted: number; errors: 
 }
 
 /**
- * Start a periodic cleanup interval.
+ * Start a periodic cleanup interval: expired files, and files of deleted accounts.
  * Runs every 6 hours by default.
  */
 export function startExpiryScheduler(intervalMs = 6 * 60 * 60 * 1000): NodeJS.Timeout {
   logger.info({ intervalMs }, '[Expiry] Starting cleanup scheduler');
 
-  // Run once on startup (delayed 60s to let services stabilize)
-  setTimeout(() => {
+  const run = () => {
     cleanupExpiredFiles().catch((err) => {
       logger.error({ err: (err as Error).message }, '[Expiry] Scheduled cleanup failed');
     });
-  }, 60_000);
+    eraseDeletedAccountFiles().catch((err) => {
+      logger.error({ err: (err as Error).message }, '[Account] Scheduled erasure failed');
+    });
+  };
 
-  // Then run periodically
-  return setInterval(() => {
-    cleanupExpiredFiles().catch((err) => {
-      logger.error({ err: (err as Error).message }, '[Expiry] Scheduled cleanup failed');
-    });
-  }, intervalMs);
+  // Run once on startup (delayed 60s to let services stabilize), then periodically
+  setTimeout(run, 60_000);
+  return setInterval(run, intervalMs);
 }

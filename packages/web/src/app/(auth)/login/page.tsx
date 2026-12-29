@@ -1,8 +1,8 @@
 'use client';
 
-import { useState, type FormEvent } from 'react';
+import { Suspense, useState, type FormEvent } from 'react';
 import Link from 'next/link';
-import { useRouter } from 'next/navigation';
+import { useRouter, useSearchParams } from 'next/navigation';
 import { useAuth } from '@/contexts/AuthContext';
 import { useCrypto } from '@/contexts/CryptoContext';
 import { BitatlasLogo } from '@/design-system/logo/BitatlasLogo';
@@ -10,6 +10,16 @@ import { Button } from '@/design-system/components/Button';
 import { Input } from '@/design-system/components/Input';
 import { IconShield } from '@/design-system/icons';
 import { Loader2, AlertCircle } from 'lucide-react';
+
+/** Shown after deleting an account in Settings. */
+function DeletedNotice() {
+  if (useSearchParams().get('account') !== 'deleted') return null;
+  return (
+    <p role="status" className="bg-white border border-ink-100 text-ink-900 text-[14px] px-4 py-3 rounded-xl mb-6">
+      Your account has been deleted.
+    </p>
+  );
+}
 
 export default function LoginPage() {
   const router = useRouter();
@@ -43,6 +53,10 @@ export default function LoginPage() {
           <BitatlasLogo size={32} color="#3B82F6" wordColor="#FFFFFF" />
         </Link>
       </div>
+
+      <Suspense>
+        <DeletedNotice />
+      </Suspense>
 
       {/* Card */}
       <div className="bg-white rounded-2xl p-8 shadow-lg border border-ink-100">

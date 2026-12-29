@@ -185,6 +185,13 @@ export const authApi = {
   logout: () =>
     request<void>('/auth/logout', { method: 'POST' }),
 
+  /** Permanent. The server deletes the signed-in account, and only if both values belong to it. */
+  deleteAccount: (email: string, loginKey: string) =>
+    request<{ ok: true }>('/auth/delete-account', {
+      method: 'POST',
+      body: JSON.stringify({ email, loginKey }),
+    }),
+
   me: () => request<User>('/auth/me'),
 
   refresh: (refreshToken: string) =>
@@ -205,6 +212,8 @@ export const vaultApi = {
     const res = await request<{ files: VaultFile[]; total: number }>(`/vault/files${query ? `?${query}` : ''}`);
     return res.files;
   },
+
+  countFiles: async () => (await request<{ total: number }>('/vault/files?limit=1')).total,
 
   getFile: (id: string) => request<VaultFile>(`/vault/files/${id}`),
 

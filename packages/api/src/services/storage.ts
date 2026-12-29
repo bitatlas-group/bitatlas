@@ -66,6 +66,27 @@ export async function deleteObject(storageKey: string): Promise<void> {
   await minioClient.removeObject(BUCKET, storageKey);
 }
 
+const USER_ID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+
+/**
+ * Delete everything in one user's part of the bucket, including uploads that were
+ * never registered as a file. Returns how many objects it deleted.
+ */
+export async function deleteUserObjects(userId: string): Promise<number> {
+  // An empty or partial id would make a prefix that matches other people's files.
+  if (!USER_ID.test(userId)) throw new Error('Not a user id');
+  const prefix = `user/${userId}/`;
+
+  const names: string[] = [];
+  for await (const object of minioClient.listObjectsV2(BUCKET, prefix, true)) {
+    if (!object.name?.startsWith(prefix)) throw new Error('Storage listed an object outside the prefix');
+    names.push(object.name);
+  }
+  // One by one: removeObjects() does not report failures.
+  for (const name of names) await deleteObject(name);
+  return names.length;
+}
+
 export async function checkMinioHealth(): Promise<boolean> {
   try {
     await minioClient.bucketExists(BUCKET);
