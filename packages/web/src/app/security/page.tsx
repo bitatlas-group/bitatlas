@@ -48,7 +48,7 @@ const FAQ = [
   },
   {
     q: "Where is my data stored?",
-    a: "On European infrastructure in Germany (Hetzner), outside US CLOUD Act jurisdiction. Data residency and sovereignty are architectural, not a policy promise.",
+    a: "On European infrastructure in Finland (Hetzner), outside US CLOUD Act jurisdiction. Data residency and sovereignty are architectural, not a policy promise.",
   },
 ];
 
@@ -267,7 +267,7 @@ export default function SecurityWhitepaper() {
         <P>All BitAtlas infrastructure is hosted on European-owned providers. We do not use any US-owned cloud services (AWS, GCP, Azure) for data storage or processing. This means:</P>
         <ul className="list-disc pl-6 space-y-2 text-ink-500 mb-6">
           <li><strong className="text-ink-900">No CLOUD Act exposure:</strong> US law enforcement cannot compel a European provider to hand over data stored on European soil.</li>
-          <li><strong className="text-ink-900">GDPR-native:</strong> Data residency is in Germany and Finland, fully within EU jurisdiction.</li>
+          <li><strong className="text-ink-900">GDPR-native:</strong> Data residency is in Finland, fully within EU jurisdiction.</li>
           <li><strong className="text-ink-900">SOC 2 Type II:</strong> Our infrastructure providers maintain SOC 2 certification.</li>
         </ul>
         <H3>The Privacy Stack</H3>
@@ -276,7 +276,7 @@ export default function SecurityWhitepaper() {
             ["Encryption",   "AES-256-GCM — client-side, before upload"],
             ["Key Derivation","PBKDF2-SHA256 — 600,000 iterations, random salt per account"],
             ["Authentication","Separate login key — the password is never sent"],
-            ["Storage",      "Hetzner Cloud — Germany & Finland"],
+            ["Storage",      "Hetzner Cloud — Finland"],
             ["Transport",    "TLS 1.3 — ECDHE + AES-GCM"],
             ["Data at Rest", "Double encrypted — AES-GCM blob + provider-level encryption"],
           ].map(([label, value]) => (
@@ -363,7 +363,8 @@ export default function SecurityWhitepaper() {
       {/* ── Footer ── */}
       <footer className="bg-ink-900 border-t border-ink-800 py-8 text-center">
         <p className="font-mono text-[12px] text-ink-500">
-          © 2026 BitAtlas Inc. · Secure Intelligence Layer · Version 1.0
+          © 2026 BitAtlas · Secure Intelligence Layer · Version 1.0 ·{" "}
+          <Link href="/privacy" className="hover:text-white transition-colors">Privacy</Link>
         </p>
       </footer>
 

@@ -92,7 +92,7 @@ export default function RootLayout({
           "Zero-knowledge AES-256-GCM client-side encryption",
           "MCP server for AI agents",
           "Scoped, revocable agent API keys",
-          "EU (Germany) hosting, no US CLOUD Act jurisdiction",
+          "EU (Finland) hosting, no US CLOUD Act jurisdiction",
         ],
       },
     ],

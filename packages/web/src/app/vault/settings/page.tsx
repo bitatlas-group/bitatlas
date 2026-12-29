@@ -1,6 +1,7 @@
 'use client';
 
 import { useEffect, useState, type FormEvent } from 'react';
+import Link from 'next/link';
 import { useAuth } from '@/contexts/AuthContext';
 import { authApi, clearTokens, keysApi, vaultApi, type ApiKeyRecord } from '@/lib/api';
 import { derivePasswordKeys, unwrapMasterKey, unwrapMasterKeyHex } from '@/lib/crypto/accountKeys';
@@ -95,8 +96,8 @@ export default function SettingsPage() {
             <div className="w-11 h-11 rounded-full bg-brand-50 border border-brand-100 flex items-center justify-center shrink-0">
               <ShieldCheck size={20} className="text-brand-500" />
             </div>
-            <div>
-              <p className="font-medium text-ink-900">{user?.email}</p>
+            <div className="min-w-0">
+              <p className="font-medium text-ink-900 break-words">{user?.email}</p>
               <p className="text-[12px] text-ink-400 mt-0.5">
                 Member since {user?.createdAt ? formatDate(user.createdAt) : '—'}
               </p>
@@ -376,7 +377,9 @@ function DeleteAccountSection({ email }: { email: string }) {
       <h2 className="text-[11px] font-semibold text-ink-400 uppercase tracking-[0.2em] mb-4">Delete account</h2>
       <p className="text-[14px] text-ink-500 mb-6">
         This permanently deletes your account with all its files, folders, share links and API keys.
-        Nobody can undo it, including us, so download the files you want to keep first.
+        Nobody can undo it, including us, so download the files you want to keep first. Our{' '}
+        <Link href="/privacy" className="underline underline-offset-2 hover:text-ink-900">privacy policy</Link>{' '}
+        explains what happens to your data.
       </p>
 
       <div className="bg-white border border-ink-100 rounded-2xl p-5 shadow-sm">
