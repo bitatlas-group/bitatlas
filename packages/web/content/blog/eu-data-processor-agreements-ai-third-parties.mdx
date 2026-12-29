@@ -1,0 +1,109 @@
+---
+title: "GDPR Article 28 for AI Products: LLM Providers, Sub-Processor Chains and the Code Behind the Contract"
+description: "What Article 28 GDPR asks of a SaaS product that calls an LLM API: which standard contractual clauses apply, how to track the sub-processor chain, and which technical controls limit your exposure."
+date: "2026-12-29"
+author: "BitAtlas Team"
+slug: "eu-data-processor-agreements-ai-third-parties"
+keywords: ["EU data processor", "GDPR Article 28", "AI third parties", "data processing agreements", "DPA"]
+readingTime: "6 min read"
+---
+
+Say you sell a support tool with an AI summary button. Your customer decides why and how its users' data is processed, so the customer is the controller and you are its processor. When the button sends a ticket to an LLM API, the model provider becomes your sub-processor. The cloud it runs on is probably another one further down.
+
+Article 28 GDPR governs each of those links. Our [guide to data processing agreements](/blog/eu-processing-agreement-templates-saas-agents) covers the contract itself. This post looks at what your code has to do for that contract to be true. It's engineering guidance, so have a lawyer check the legal side.
+
+## What the contract says about your LLM call
+
+[Article 28(3)](https://gdpr-info.eu/art-28-gdpr/) lists what a processing contract must contain. Several terms turn into requirements on the code that calls the model:
+
+| Term | What it means at the API call |
+|---|---|
+| (a) Act only on documented instructions | No training on customer data unless the customer has instructed it |
+| (d) Conditions for sub-processors | A new model vendor gets no traffic until customers have been told |
+| (e) Help with data subject requests | You can find and delete one person's data at the provider |
+| (g) Delete or return data at the end | You know every file and thread you created there |
+| (h) Provide evidence and allow audits | You can show which vendor received what, and when |
+
+Article 28(4) says the same data protection obligations must be passed on to your sub-processor. If the sub-processor fails to meet them, you remain fully liable to your customer. Article 28(10) adds that a processor which starts deciding the purposes itself is treated as a controller for that processing. Fine-tuning your own model on customer tickets without being asked can put you there.
+
+## Two sets of clauses with the same name
+
+The European Commission adopted two sets of standard contractual clauses in June 2021. One is a ready-made Article 28 contract between controllers and processors inside the EEA. The other covers transfers of personal data to countries outside it.
+
+The transfer set comes in modules. Module 2 is controller to processor. Module 3 is processor to sub-processor, which usually fits a SaaS product sending customer data to a provider abroad. The [Commission's Q&A](https://commission.europa.eu/law/law-topic/data-protection/international-dimension-data-protection/new-standard-contractual-clauses-questions-and-answers-overview_en) says both modules already include the Article 28 terms, so you don't need a separate processing agreement on top.
+
+Check which company you are signing with, because it decides who exports the data. [OpenAI's data processing addendum](https://openai.com/policies/data-processing-addendum/), for example, names OpenAI Ireland for customers in the EEA and Switzerland. Any transfer to the US then happens one step further down the chain, and you still have to account for it.
+
+Transfers to US companies certified under the EU-US Data Privacy Framework can rely on that instead. The General Court upheld it in September 2025, but an appeal is [pending at the Court of Justice](https://captaincompliance.com/education/eu-us-data-privacy-framework-litigation-status-2026/) as case C-703/25 P. Keep transfer clauses in place as a fallback.
+
+## Know the whole chain
+
+In [Opinion 22/2024](https://www.edpb.europa.eu/our-work-tools/our-documents/opinion-board-art-64/opinion-222024-certain-obligations-following_en), the European Data Protection Board said controllers should have the identity of every processor and sub-processor readily available at all times. That includes name, address, contact person and a description of the processing. Processors should supply this without being asked and keep it current.
+
+Your list therefore includes your provider's own sub-processors. The Board also counts [remote access from outside Europe](https://www.edpb.europa.eu/system/files/2026-11/edpb-opinions-at-a-glance-230926-processing-chains_en.pdf) as a transfer. So a database in Frankfurt with a support team on another continent needs both locations on the list.
+
+Notice periods need some arithmetic. OpenAI's addendum gives customers 30 days from notice to object to a new sub-processor. If you promise your own customers 30 days as well and take a week to forward the message, their window closes after yours. Promise less time than you get, and subscribe an inbox that someone reads to every vendor's change notifications.
+
+## Put the list in the request path
+
+A list on a web page drifts away from what the code does. Somebody adds a fallback model on a Friday, and now personal data goes to a company no customer has heard of. Keep the list in the repository instead, and have your LLM gateway refuse anything that isn't on it.
+
+```typescript
+type Category = 'contact' | 'ticket_text' | 'health';
+
+interface SubProcessor {
+  id: string;
+  legalEntity: string;   // the company that signed, not the brand
+  contact: string;
+  country: string;
+  transferTool: 'none' | 'adequacy' | 'scc-module-3';
+  categories: Category[];
+  activeFrom: string;    // when the customer notice period ends
+}
+
+interface Tenant { id: string; objections: string[] }
+
+export function assertAllowed(
+  registry: Map<string, SubProcessor>,
+  vendorId: string,
+  tenant: Tenant,
+  sending: Category[],
+  now = new Date(),
+): SubProcessor {
+  const vendor = registry.get(vendorId);
+  if (!vendor) throw new Error(`${vendorId} is not a listed sub-processor`);
+  if (now < new Date(vendor.activeFrom)) {
+    throw new Error(`${vendorId}: notice period is still running`);
+  }
+  if (tenant.objections.includes(vendorId)) {
+    throw new Error(`${tenant.id} objected to ${vendorId}`);
+  }
+  const extra = sending.filter((c) => !vendor.categories.includes(c));
+  if (extra.length > 0) {
+    throw new Error(`${vendorId} may not receive: ${extra.join(', ')}`);
+  }
+  return vendor;
+}
+```
+
+Generate the public page from the same file, and log each decision with tenant, vendor, categories and time. Leave the prompt out of that log. The check only counts if there is no way around it, so keep provider API keys in the gateway alone and block other outbound traffic to model hosts.
+
+## Reduce what the provider holds
+
+Under [Article 82](https://gdpr-info.eu/art-82-gdpr/), a processor is liable for damage when it breaks the obligations aimed at processors or acts outside the controller's lawful instructions. It escapes liability if it proves it was not in any way responsible. Technical controls don't change that rule. They shrink what can go wrong and give you evidence.
+
+**Replace identifiers before the call.** Swap names, emails and account numbers for tokens, keep the mapping on your side, and restore the values in the response. Free text will still leak some identity. In *EDPS v SRB* (C-413/23 P) the Court of Justice accepted that pseudonymised data may not be personal data for a recipient who can't reverse it. Lawyers at [Bird & Bird](https://cm.twobirds.com/en/insights/2025/eu-the-srb-decision-a-new-era-for-personal-data-and-data-processing-agreements) say the ruling leaves the Article 28 question open, and still recommend signing an agreement.
+
+**Read the retention table for each endpoint.** Defaults vary within one vendor. [OpenAI's documentation](https://developers.openai.com/api/docs/guides/your-data) lists up to 30 days for abuse monitoring logs, 30 days of stored state by default for the Responses API, and storage until deletion for uploaded files. Zero data retention needs approval and doesn't cover the files endpoint.
+
+**Record every object you create.** Write a row with tenant, vendor and object ID each time you upload a file or create a vector store. When a contract ends, that table is your deletion list.
+
+## What encrypted storage does and doesn't solve
+
+A model has to read a prompt to answer it, so client-side encryption can't hide the prompt from the provider. It does help with what you store around the call, such as source documents, transcripts and exports.
+
+BitAtlas encrypts files with AES-256-GCM before upload, and its infrastructure is hosted in Europe. File names, folder names, types, sizes and times are [not encrypted](https://github.com/bitatlas-group/bitatlas/blob/main/docs/account-keys.md), so keep personal data out of file names. Our hosted MCP server receives the master key with each request, while a local one keeps it on your machine. Any storage host with your customers' data belongs on your sub-processor list, including one that only holds ciphertext.
+
+## A test worth running
+
+Pick one customer and one real ticket. Write down every company that touched its contents, the legal entity, the country, and the date the data will be gone. Whatever you can't fill in from your registry and logs is the next thing to fix.
