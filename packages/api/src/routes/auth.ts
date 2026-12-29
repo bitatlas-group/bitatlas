@@ -14,6 +14,7 @@ import {
 } from '../middleware/auth';
 import { authRateLimit, preloginRateLimit } from '../middleware/rateLimit';
 import { config } from '../config';
+import { deleteAccount } from '../services/accountDeletion';
 
 const router = Router();
 
@@ -42,6 +43,9 @@ const upgradeSchema = emailSchema.extend({
   keyConfirmed: z.boolean().default(false),
 });
 
+/** The account comes from the session. The email only has to match it. */
+const deleteAccountSchema = emailSchema.extend({ loginKey: accountKeysSchema.shape.loginKey });
+
 const refreshSchema = z.object({
   refreshToken: z.string().min(1),
 });
@@ -57,6 +61,10 @@ const DUMMY_HASH = '$2a$12$CXPknPRJVu94MMrSeEkr0uBHpF2FEW2aEHhWYF33ySJXn2jWMY/c.
 const RELOAD = {
   error: 'Page out of date',
   message: 'BitAtlas has been updated. Reload this page and try again.',
+};
+
+const NOT_UPGRADED = {
+  error: 'Your account has not been updated yet. Sign out and sign in again. If that does not help, contact hello@bitatlas.com.',
 };
 
 const ALREADY_UPGRADED = { error: 'Your account was just updated. Please sign in again.' };
@@ -247,7 +255,7 @@ router.get('/master-key', requireAuth, requireSession, async (req: Request, res:
   });
 
   if (user?.authVersion !== 2) {
-    res.status(409).json({ error: 'Your account has not been updated yet. Sign out and sign in again. If that does not help, contact hello@bitatlas.com.' });
+    res.status(409).json(NOT_UPGRADED);
     return;
   }
 
@@ -382,6 +390,41 @@ router.get('/me', requireAuth, async (req: Request, res: Response): Promise<void
     storageUsedBytes: user.storageUsedBytes.toString(),
     storageLimitBytes: user.storageLimitBytes.toString(),
   });
+});
+
+// POST /auth/delete-account — permanently delete the signed-in account and its files
+router.post('/delete-account', authRateLimit, requireAuth, requireSession, async (req: Request, res: Response): Promise<void> => {
+  const parsed = deleteAccountSchema.safeParse(req.body);
+  if (!parsed.success) {
+    res.status(400).json({ error: 'Validation failed', details: parsed.error.flatten().fieldErrors });
+    return;
+  }
+
+  const user = await prisma.user.findUnique({
+    where: { id: req.user!.id },
+    select: { id: true, email: true, authVersion: true, loginKeyHash: true },
+  });
+
+  if (!user) {
+    res.status(404).json({ error: 'User not found' });
+    return;
+  }
+  if (user.authVersion !== 2 || !user.loginKeyHash) {
+    res.status(409).json(NOT_UPGRADED);
+    return;
+  }
+  if (parsed.data.email.toLowerCase() !== user.email.toLowerCase()) {
+    res.status(403).json({ error: 'That is not the email address of this account.' });
+    return;
+  }
+  // 403, not 401: the browser answers a 401 by refreshing the session and trying again.
+  if (!(await bcrypt.compare(parsed.data.loginKey, user.loginKeyHash))) {
+    res.status(403).json({ error: 'That password is not correct.' });
+    return;
+  }
+
+  await deleteAccount({ id: user.id, loginKeyHash: user.loginKeyHash });
+  res.json({ ok: true });
 });
 
 export default router;

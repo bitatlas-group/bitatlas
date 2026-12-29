@@ -179,3 +179,13 @@ model AgentSession {
   @@index([apiKeyId])
   @@map("agent_sessions")
 }
+
+// Deleted accounts whose encrypted files may still be in storage. Written in the
+// transaction that deletes the account, removed once storage is confirmed empty.
+// See docs/account-deletion.md.
+model DeletedAccount {
+  userId    String   @id @db.Uuid @map("user_id")
+  deletedAt DateTime @default(now()) @map("deleted_at") @db.Timestamptz
+
+  @@map("deleted_accounts")
+}

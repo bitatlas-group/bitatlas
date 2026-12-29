@@ -2,8 +2,8 @@
 
 import { useEffect, useState, type FormEvent } from 'react';
 import { useAuth } from '@/contexts/AuthContext';
-import { authApi, keysApi, type ApiKeyRecord } from '@/lib/api';
-import { derivePasswordKeys, unwrapMasterKeyHex } from '@/lib/crypto/accountKeys';
+import { authApi, clearTokens, keysApi, vaultApi, type ApiKeyRecord } from '@/lib/api';
+import { derivePasswordKeys, unwrapMasterKey, unwrapMasterKeyHex } from '@/lib/crypto/accountKeys';
 import { Loader2, AlertCircle, X, Key, Plus, ShieldCheck, Trash2, Copy, Check } from 'lucide-react';
 import { Button } from '@/design-system/components/Button';
 import { Input } from '@/design-system/components/Input';
@@ -216,6 +216,7 @@ export default function SettingsPage() {
       </section>
 
       <MasterKeySection />
+      {user && <DeleteAccountSection email={user.email} />}
     </div>
   );
 }
@@ -315,6 +316,119 @@ function MasterKeySection() {
                 iconLeft={busy ? <Loader2 size={14} className="animate-spin" /> : <Key size={14} />}
               >
                 Show key
+              </Button>
+            </div>
+          </form>
+        )}
+        {error && <p role="alert" className="mt-3 text-[13px] text-danger">{error}</p>}
+      </div>
+    </section>
+  );
+}
+
+/** Permanent deletion. Asks for the email address and the password, so it can't happen by accident. */
+function DeleteAccountSection({ email }: { email: string }) {
+  const [open, setOpen] = useState(false);
+  const [fileCount, setFileCount] = useState<number | null>(null);
+  const [typedEmail, setTypedEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const emailMatches = typedEmail.trim().toLowerCase() === email.toLowerCase();
+
+  function handleOpen() {
+    setOpen(true);
+    // Only a hint that this is the right account, so it may fail quietly.
+    vaultApi.countFiles().then(setFileCount, () => setFileCount(null));
+  }
+
+  function handleCancel() {
+    setOpen(false);
+    setTypedEmail('');
+    setPassword('');
+    setError(null);
+  }
+
+  async function handleDelete(e: FormEvent) {
+    e.preventDefault();
+    if (!emailMatches) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const { loginSalt, kdfIterations, ...wrapped } = await authApi.masterKey();
+      const { loginKey, wrappingKey } = await derivePasswordKeys(password, loginSalt, kdfIterations);
+      await unwrapMasterKey(wrapped, wrappingKey).catch(() => {
+        throw new Error('That password is not correct.');
+      });
+      await authApi.deleteAccount(typedEmail.trim(), loginKey);
+      clearTokens();
+      // A full page load, so nothing of the account stays in memory.
+      window.location.assign('/login?account=deleted');
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Could not delete the account');
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="mt-10">
+      <h2 className="text-[11px] font-semibold text-ink-400 uppercase tracking-[0.2em] mb-4">Delete account</h2>
+      <p className="text-[14px] text-ink-500 mb-6">
+        This permanently deletes your account with all its files, folders, share links and API keys.
+        Nobody can undo it, including us, so download the files you want to keep first.
+      </p>
+
+      <div className="bg-white border border-ink-100 rounded-2xl p-5 shadow-sm">
+        {!open ? (
+          <Button variant="secondary" size="md" onClick={handleOpen} className="text-red-700" iconLeft={<Trash2 size={14} />}>
+            Delete my account
+          </Button>
+        ) : (
+          <form onSubmit={handleDelete} className="flex flex-col gap-4">
+            <p className="text-[14px] text-ink-900">
+              You are about to delete <strong className="break-all">{email}</strong>
+              {fileCount !== null && ` and its ${fileCount === 1 ? '1 file' : `${fileCount} files`}`}.
+            </p>
+            <div>
+              <label htmlFor="delete-email" className="block font-semibold text-[14px] text-ink-900 mb-2">
+                Type the email address of this account
+              </label>
+              <Input
+                id="delete-email"
+                type="text"
+                inputMode="email"
+                autoComplete="off"
+                autoCapitalize="none"
+                spellCheck={false}
+                value={typedEmail}
+                onChange={(e) => setTypedEmail(e.target.value)}
+              />
+            </div>
+            <div>
+              <label htmlFor="delete-password" className="block font-semibold text-[14px] text-ink-900 mb-2">
+                Password
+              </label>
+              <Input
+                id="delete-password"
+                type="password"
+                autoComplete="current-password"
+                value={password}
+                onChange={(e) => setPassword(e.target.value)}
+              />
+            </div>
+            <div className="flex flex-wrap items-center gap-3">
+              <Button
+                type="submit"
+                disabled={busy || !emailMatches || !password}
+                size="md"
+                className="bg-red-700 border-red-700 hover:bg-red-800 hover:border-red-800 active:bg-red-800"
+                iconLeft={busy ? <Loader2 size={14} className="animate-spin" /> : <Trash2 size={14} />}
+              >
+                Delete permanently
+              </Button>
+              <Button type="button" variant="secondary" size="md" onClick={handleCancel} disabled={busy}>
+                Cancel
               </Button>
             </div>
           </form>
