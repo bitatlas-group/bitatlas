@@ -164,6 +164,14 @@ export default function RegisterPage() {
         </form>
       </div>
 
+      <p className="text-center text-[13px] text-ink-400 mt-6">
+        Our{' '}
+        <Link href="/privacy" className="underline underline-offset-2 hover:text-white transition-colors">
+          privacy policy
+        </Link>{' '}
+        explains what we store.
+      </p>
+
       {/* Footer link */}
       <p className="text-center text-[14px] text-ink-400 mt-6">
         Already have an account?{' '}

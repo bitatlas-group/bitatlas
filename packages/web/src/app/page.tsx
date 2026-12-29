@@ -31,7 +31,7 @@ const PILLARS = [
     icon: <IconChart size={24} />,
     label: "SOVEREIGN",
     title: "EU infrastructure, no CLOUD Act.",
-    body: "Hosted on Hetzner (Germany). Zero US jurisdiction. GDPR-compliant by architecture, not policy.",
+    body: "Hosted on Hetzner (Finland). Zero US jurisdiction. GDPR-compliant by architecture, not policy.",
   },
 ];
 
@@ -52,6 +52,7 @@ const PRICING_FEATURES = [
 const FOOTER_LINKS = [
   { label: "Share",     href: "/share" },
   { label: "Security",  href: "/security" },
+  { label: "Privacy",   href: "/privacy" },
   { label: "Blog",      href: "/blog" },
   { label: "GitHub",    href: "https://github.com/bitatlas-group/bitatlas" },
   { label: "npm",       href: "https://www.npmjs.com/package/@bitatlas/mcp-server" },
@@ -201,7 +202,7 @@ export default function Home() {
               <div className="space-y-7">
                 {[
                   { icon: <IconCheck size={18} />, title: "Verifiable Integrity", body: "Every byte stored is cryptographically signed, ensuring agents never execute corrupted or tampered code." },
-                  { icon: <IconGlobe size={18} />, title: "EU Infrastructure",   body: "Hosted on Hetzner in Germany. Your data stays in the EU, governed by EU law. No US CLOUD Act exposure." },
+                  { icon: <IconGlobe size={18} />, title: "EU Infrastructure",   body: "Hosted on Hetzner in Finland. Your data stays in the EU, governed by EU law. No US CLOUD Act exposure." },
                   { icon: <IconShield size={18} />,title: "Privacy Governance",  body: "Granular access controls define exactly which agent can see which data, and for how long." },
                 ].map((item) => (
                   <div key={item.title} className="flex gap-5">

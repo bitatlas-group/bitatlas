@@ -245,6 +245,7 @@ export default function SharePage() {
             {[
               { label: "Share", href: "/share" },
               { label: "Security", href: "/security" },
+              { label: "Privacy", href: "/privacy" },
               { label: "Blog", href: "/blog" },
               { label: "GitHub", href: "https://github.com/bitatlas-group/bitatlas" },
               { label: "npm", href: "https://www.npmjs.com/package/@bitatlas/mcp-server" },

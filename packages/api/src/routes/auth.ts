@@ -64,7 +64,7 @@ const RELOAD = {
 };
 
 const NOT_UPGRADED = {
-  error: 'Your account has not been updated yet. Sign out and sign in again. If that does not help, contact hello@bitatlas.com.',
+  error: 'Your account has not been updated yet. Sign out and sign in again. If that does not help, contact support@legacyshield.eu.',
 };
 
 const ALREADY_UPGRADED = { error: 'Your account was just updated. Please sign in again.' };
