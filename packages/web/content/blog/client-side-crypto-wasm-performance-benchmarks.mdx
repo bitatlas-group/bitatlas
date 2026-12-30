@@ -1,0 +1,129 @@
+---
+title: "WebAssembly vs Web Crypto vs JavaScript: AES-GCM, ChaCha20 and Ed25519 Measured in Chromium and Firefox"
+description: "Measured throughput for AES-256-GCM, ChaCha20-Poly1305 and Ed25519 using Web Crypto, WebAssembly and plain JavaScript, plus a small harness to repeat the test on your own devices."
+date: "2026-12-30"
+author: "BitAtlas Team"
+slug: "client-side-crypto-wasm-performance-benchmarks"
+keywords: ["WebAssembly", "crypto performance", "WASM", "AES-GCM", "ChaCha20", "browser benchmarks"]
+readingTime: "6 min read"
+---
+
+If you encrypt in the browser, you can call the built-in Web Crypto API, ship a WebAssembly library, or use plain JavaScript. The usual advice is to take the built-in one because it's fastest. We measured all three, and for small messages that advice is sometimes wrong.
+
+## What we ran
+
+The test machine was a two-core Linux cloud VM with an Intel Xeon at 2.3 GHz that supports AES instructions. We used headless Chromium 159 and headless Firefox 162. Safari is missing because it doesn't run on Linux.
+
+- **Web Crypto:** all three algorithms, except that Firefox 162 has no ChaCha20-Poly1305.
+- **WebAssembly:** the Rust `aes-gcm` crate 0.11.1 for AES, and `libsodium-wrappers` 0.9.0 for ChaCha20-Poly1305 and Ed25519.
+- **JavaScript:** `@noble/ciphers` 2.5.0 for both ciphers, and `@noble/curves` 2.5.2 for Ed25519.
+
+Every encryption used a fresh random nonce, and we waited for each result before starting the next operation. The timings include copying data in and out of WebAssembly memory, since your app pays for that too. We loaded the page five times per browser and took the median. Before timing anything, we checked that the AES versions produced identical output, and that the WebAssembly and JavaScript ChaCha20 versions did too.
+
+## Encryption throughput
+
+Figures are in MB/s, with Chromium first and Firefox second.
+
+| Implementation | 1 KiB | 16 KiB | 1 MiB |
+|---|---|---|---|
+| AES-GCM, Web Crypto | 189 / 24 | 1,157 / 328 | 1,748 / 1,050 |
+| AES-GCM, WebAssembly | 95 / 100 | 116 / 117 | 119 / 115 |
+| AES-GCM, JavaScript | 79 / 97 | 125 / 167 | 137 / 178 |
+| ChaCha20-Poly1305, Web Crypto | 171 / n/a | 878 / n/a | 1,101 / n/a |
+| ChaCha20-Poly1305, WebAssembly | 208 / 243 | 365 / 390 | 399 / 389 |
+| ChaCha20-Poly1305, JavaScript | 185 / 140 | 305 / 231 | 326 / 238 |
+
+At 1 MiB the built-in AES is 9 to 15 times faster than AES in WebAssembly. If you encrypt files, that settles it.
+
+## Why WebAssembly AES is so slow
+
+WebAssembly has no AES instructions, so a compiled AES library has to do in ordinary arithmetic what the CPU can do in hardware. JavaScript has the same problem. ChaCha20 avoids it, because it's built from additions, rotations and XORs that WebAssembly handles well. At 16 KiB and above, libsodium's ChaCha20 ran more than three times faster than the Rust AES module.
+
+That doesn't explain why the Rust module also lost to plain JavaScript from 16 KiB up. We think the reason is a different safety choice. The [Rust crate](https://docs.rs/aes) is designed to run in constant time. The [noble README](https://github.com/paulmillr/noble-ciphers) says its AES uses lookup tables, which can leak information through access timing. Constant-time AES in software is slow, and the Rust version pays that price on purpose. On a CPU with AES instructions, Web Crypto spares you the trade-off.
+
+## Small messages are a different test
+
+Look at the 1 KiB column again. In Firefox, one Web Crypto call took about 42 microseconds, while libsodium encrypted the same kilobyte in 4. In Chromium, the built-in call took about 5 microseconds and the two were nearly level.
+
+The Firefox figure needs a caveat. It was steady across all five loads of the full benchmark, but in a shorter test page the same call took anywhere from 14 to 43 microseconds. That fits the cost of handing work to another thread and waiting for the answer, although we didn't profile it.
+
+Batching helps. When we started 100 encryptions at once with `Promise.all`, Firefox dropped to roughly 10 microseconds per record. Chromium barely changed.
+
+So if you encrypt thousands of short records, such as chat messages or database fields, you have a few options:
+
+- Group records and encrypt each group as one message. You then have to decrypt the whole group to read one record.
+- Start many Web Crypto calls together instead of awaiting them one by one.
+- Use ChaCha20-Poly1305 from a library, if the format is yours to choose.
+
+In our Firefox runs, built-in AES overtook WebAssembly ChaCha20 somewhere between 16 and 64 KiB. For uploads, pick chunks well above that. Our post on [streaming encryption for large uploads](/blog/streaming-encryption-large-file-uploads) covers chunking.
+
+## Ed25519 signatures
+
+These are microseconds per operation on a 1 KiB message, so lower is better. Chromium comes first again.
+
+| Implementation | Sign | Verify |
+|---|---|---|
+| Web Crypto | 25 / 91 | 46 / 92 |
+| WebAssembly | 29 / 30 | 84 / 89 |
+| JavaScript | 191 / 281 | 286 / 547 |
+
+Even the slowest entry verifies about 1,800 signatures per second, so speed rarely decides this one. Web Crypto can also keep the private key non-extractable, meaning scripts on the page can use it but can't read it. Can I use lists [Ed25519 signing](https://caniuse.com/mdn-api_subtlecrypto_sign_ed25519) from Chrome 137, Firefox 129 and Safari 17.
+
+## What the numbers leave out
+
+**Download size.** Minified with esbuild and gzipped, libsodium added 169 KB. The two noble ciphers came to 9 KB, noble's Ed25519 to 13 KB, and our single-purpose Rust module to 18 KB.
+
+**Blocking.** WebAssembly and JavaScript calls hold up the thread they run on. Encrypting 8 MiB with JavaScript AES took 62 ms in Chromium, which is several dropped frames. Put that work in a Web Worker.
+
+**Availability.** Built-in ChaCha20-Poly1305 is new. Chrome [tested it in an origin trial](https://groups.google.com/a/chromium.org/g/blink-dev/c/TF8y175J3YU) planned for versions 151 to 154. Our Chromium build accepted it without any flags, but that doesn't tell you what your users have. Firefox 162 threw `NotSupportedError`. Try importing a key at startup and fall back if it fails.
+
+## Run it on your own devices
+
+A cloud VM says little about a mid-range phone. This is the timing method we used. The example at the end needs a module script, because it uses top-level `await`:
+
+```javascript
+const median = (xs) => xs.sort((a, b) => a - b)[xs.length >> 1];
+
+// Returns the median time per operation in milliseconds.
+async function msPerOp(op) {
+  const warmupEnd = performance.now() + 300;
+  while (performance.now() < warmupEnd) await op();
+
+  const time = async (n) => {
+    const start = performance.now();
+    for (let i = 0; i < n; i++) await op();
+    return performance.now() - start;
+  };
+
+  let reps = 1;
+  while ((await time(reps)) < 20) reps *= 2;
+
+  const samples = [];
+  for (let i = 0; i < 15; i++) samples.push((await time(reps)) / reps);
+  return median(samples);
+}
+
+const key = await crypto.subtle.generateKey(
+  { name: 'AES-GCM', length: 256 }, false, ['encrypt'],
+);
+const data = crypto.getRandomValues(new Uint8Array(1024));
+
+const ms = await msPerOp(() => {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  return crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+});
+console.log(`${(data.length / 1000 / ms).toFixed(0)} MB/s`);
+```
+
+It repeats each operation until a batch takes at least 20 ms, because browser clocks are deliberately coarse. According to [MDN](https://developer.mozilla.org/en-US/docs/Web/API/Performance_API/High_precision_timing), `performance.now()` resolves to 100 microseconds on an ordinary page and 5 on a cross-origin isolated one. We served ours isolated, with these headers:
+
+```
+Cross-Origin-Opener-Policy: same-origin
+Cross-Origin-Embedder-Policy: require-corp
+```
+
+`getRandomValues` refuses more than 65,536 bytes per call, so fill larger buffers in pieces. Test the message sizes your app really sends, on the slowest phone you support, and measure decryption as well. We only timed encryption.
+
+## What we'd pick
+
+For files, use Web Crypto with AES-256-GCM. BitAtlas encrypts files with that cipher before upload, and at those sizes nothing else we tested came close. For many short records, measure first, and consider libsodium if Firefox matters to your users. We wouldn't ship AES compiled to WebAssembly unless a platform left no other choice.
