@@ -103,3 +103,15 @@ jobs:
           fi
 
           echo "✅ All external endpoints verified"
+
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      # Only warns until the repository variable REQUIRE_PQ_TLS is "true".
+      # Set it after running infra/nginx/edge.sh switch on the server.
+      - name: Check post-quantum key exchange
+        run: node infra/nginx/check-tls.mjs
+        env:
+          REQUIRE_PQ_TLS: ${{ vars.REQUIRE_PQ_TLS }}

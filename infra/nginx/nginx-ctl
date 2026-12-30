@@ -1,0 +1,7 @@
+#!/bin/sh
+# Runs nginx commands against whichever nginx serves the sites. Certbot uses this
+# to test and reload the config when it renews a certificate.
+if [ "$(docker inspect -f '{{.State.Running}}' edge-nginx 2>/dev/null)" = true ]; then
+  exec docker exec edge-nginx nginx "$@"
+fi
+exec /usr/sbin/nginx "$@"

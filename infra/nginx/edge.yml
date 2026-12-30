@@ -1,0 +1,20 @@
+# nginx with OpenSSL 3.5, for post-quantum key exchange (X25519MLKEM768).
+# It serves the config in /etc/nginx on the server, so every site there keeps working.
+# Start it with edge.sh, not by hand. See docs/post-quantum-tls.md.
+name: edge
+
+services:
+  nginx:
+    image: nginx:stable
+    container_name: edge-nginx
+    entrypoint: ["nginx", "-g", "daemon off;"]
+    network_mode: host # the sites proxy to 127.0.0.1
+    restart: unless-stopped
+    volumes:
+      - /etc/nginx:/etc/nginx:ro
+      - /etc/letsencrypt:/etc/letsencrypt:ro
+      - /var/log/nginx:/var/log/nginx
+      - /var/www:/var/www:ro
+      - /opt/bitatlas/static:/opt/bitatlas/static:ro
+    tmpfs:
+      - /etc/nginx/modules-enabled # Ubuntu's modules do not load in this build

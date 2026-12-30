@@ -50,6 +50,11 @@ async function readBody(req) {
 // BITATLAS_WEB_URL in the environment.
 function credsFromRequest(req) {
   const q = new URL(req.url, 'http://localhost').searchParams;
+  // A key in the URL can end up in web server logs. It still works, because we
+  // don't know who relies on it. This shows us, without logging the key.
+  for (const name of ['bitatlasMasterKey', 'bitatlasWalletKey']) {
+    if (q.has(name)) console.error(`[http] ${name} was sent in the URL. Send it as a header instead.`);
+  }
   const pick = (header, query) => req.headers[header] || q.get(query) || undefined;
   return {
     apiKey: pick('x-bitatlas-api-key', 'bitatlasApiKey'),

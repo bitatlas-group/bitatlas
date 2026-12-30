@@ -26,9 +26,9 @@ const internal = http.createServer((req, res) => {
   res.end('{}');
 });
 
-async function rpc(method, params) {
+async function rpc(method, params, query = '') {
   const target = `http://127.0.0.1:${internal.address().port}`;
-  const res = await fetch(`http://127.0.0.1:${PORT}/mcp?bitatlasApiUrl=${encodeURIComponent(target)}`, {
+  const res = await fetch(`http://127.0.0.1:${PORT}/mcp?bitatlasApiUrl=${encodeURIComponent(target)}${query}`, {
     method: 'POST',
     headers: {
       'Content-Type': 'application/json',
@@ -66,6 +66,16 @@ async function rpc(method, params) {
   await rpc('tools/call', { name: 'bitatlas_list_files', arguments: {} });
   assert.deepStrictEqual(callerChosen, [], 'a request went to the address the caller chose');
   assert.ok(requests.includes('GET /status'), 'the configured API was not used');
+
+  // A key in the URL still works. The log says so, without the key itself.
+  let log = '';
+  child.stderr.on('data', (data) => { log += data; });
+  const urlKey = 'ab'.repeat(32);
+  await rpc('tools/list', {});
+  assert.ok(!log.includes('sent in the URL'), 'warned about a key that was sent as a header');
+  assert.strictEqual((await rpc('tools/list', {}, `&bitatlasMasterKey=${urlKey}`)).tools.length, 9);
+  assert.match(log, /bitatlasMasterKey was sent in the URL/);
+  assert.ok(!log.includes(urlKey), 'the key itself was logged');
 
   const large = await fetch(`http://127.0.0.1:${PORT}/mcp`, { method: 'POST', body: 'a'.repeat(1024 * 1024 + 1) });
   assert.strictEqual(large.status, 413);
