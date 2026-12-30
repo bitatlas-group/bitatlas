@@ -131,9 +131,11 @@ Never try to re-encrypt the file bodies themselves unless your threat model spec
 
 ## What BitAtlas Is Doing
 
-BitAtlas's client-side encryption layer currently uses X25519 for key encapsulation. We're rolling out hybrid ML-KEM-768 support in our SDK this quarter, with automatic DEK re-wrapping for existing files. New accounts will receive ML-KEM key pairs by default. Our ZK proof layer uses FRI-based STARKs, so no changes are needed there.
+BitAtlas encrypts each file with AES-256-GCM and encrypts the file's key with your master key, also using AES-256-GCM. There is no public-key step in between, so ML-KEM has nothing to replace there. No known quantum algorithm breaks AES-256.
 
-We'll publish detailed migration notes in the SDK changelog as each phase ships. If you have questions or want to discuss the approach, reach out on our community Discord.
+Our connections are the part that needs work. The next step is moving our servers from X25519 to the X25519MLKEM768 hybrid for TLS key exchange.
+
+*Correction, 30 December 2026: an earlier version of this post said that BitAtlas used X25519 to protect file keys, was rolling out ML-KEM key pairs, and had a layer of zero-knowledge proofs. None of that was true.*
 
 ---
 
