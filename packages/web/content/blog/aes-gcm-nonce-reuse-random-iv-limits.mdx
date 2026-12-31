@@ -1,0 +1,131 @@
+---
+title: "AES-GCM Nonce Reuse: What One Repeated IV Gives Away and How to Design It Out"
+description: "One repeated IV under the same AES-GCM key can expose plaintext and let an attacker forge messages. See it happen in a few lines of JavaScript, then learn the limits for random IVs and safer key designs."
+date: "2026-12-31"
+author: "BitAtlas Team"
+slug: "aes-gcm-nonce-reuse-random-iv-limits"
+keywords: ["AES-GCM", "nonce reuse", "initialisation vector", "Web Crypto API", "client-side encryption"]
+readingTime: "6 min read"
+---
+
+AES-GCM takes a key, your data and a 12-byte value called the nonce or IV. The IV can be public, but it must never repeat under the same key. Web Crypto won't stop you if it does. The call succeeds, decryption works, your tests pass, and the encryption is broken anyway.
+
+## See it break
+
+Paste this into a browser console on any HTTPS page. It encrypts two log lines with the same key and the same IV, which is the mistake. The attacker knows the first line and has both ciphertexts, but not the key.
+
+```javascript
+const enc = new TextEncoder();
+const key = await crypto.subtle.generateKey(
+  { name: 'AES-GCM', length: 256 }, false, ['encrypt'],
+);
+const iv = crypto.getRandomValues(new Uint8Array(12));
+const seal = async (text) => new Uint8Array(
+  await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text)),
+);
+
+const known = 'status=ok user=1042 plan=free';
+const c1 = await seal(known);
+const c2 = await seal('api_key=9f3c71 owner=j.smith');
+
+// The attacker's side: no key needed
+const k = enc.encode(known);
+const n = Math.min(c1.length, c2.length) - 16; // skip the 16-byte tag
+const recovered = c2.slice(0, n).map((byte, i) => byte ^ c1[i] ^ k[i]);
+console.log(new TextDecoder().decode(recovered));
+// api_key=9f3c71 owner=j.smith
+```
+
+GCM turns the key and IV into a stream of bytes and XORs it with your data. Same key and IV, same stream. Knowing one message reveals the stream, and the stream opens the other message up to the same length. Log lines, JSON and file headers are easy to guess, so "the attacker knows one message" is a low bar.
+
+## Forged messages too
+
+The second problem reaches further. GCM's authentication tag depends on a secret value called the hash subkey, which is the same for every message under a key. [NIST's GCM specification](https://nvlpubs.nist.gov/nistpubs/legacy/sp/nistspecialpublication800-38d.pdf) warns in Appendix A that if IVs repeat, an attacker can probably work out that subkey and then create valid tags for changed ciphertexts.
+
+We tried it in Node 22. Two 16-byte messages sealed under one IV were enough to compute the subkey exactly. With it we changed the amount in a third message, which had its own unique IV, and `decrypt()` accepted the result.
+
+The AES key itself stays secret, and messages with their own IV stay unreadable. You just can't trust that anything under that key is genuine. In 2016, researchers scanning the internet found [184 HTTPS servers repeating nonces](https://usenix.org/conference/woot16/workshop-program/presentation/bock), some of them run by financial institutions.
+
+## Where repeats come from
+
+Few people set out to reuse an IV. These are the ways it tends to happen:
+
+- **The IV is a column.** Code loads a record, changes the text, encrypts it again with the stored IV and saves. Every edit is a reuse, and the old version is still in your backups.
+- **A counter goes back to zero.** The process restarts, a backup is restored, or two workers share a key and both start counting at 0.
+- **An upload resumes after the file changed.** Many designs build the IV from a chunk number so that retries are repeatable. If chunk 7 has different contents the second time, it needs a new IV or a new key.
+- **One IV covers several fields.** Name, address and notes are encrypted separately under one key, with one IV per row.
+- **A virtual machine is cloned.** [Firecracker's documentation](https://github.com/firecracker-microvm/firecracker/blob/master/docs/snapshotting/snapshot-support.md) warns that resuming one snapshot more than once can cause values meant to be used once to be used twice. Agent sandboxes that start from a warm snapshot should create keys and IVs after they resume.
+
+## How far random IVs get you
+
+A fresh random IV for each call fixes most of that list. With 96 bits, though, two random values will eventually match. For *n* messages under one key, the chance is roughly n² / 2⁹⁷:
+
+| Messages under one key | Chance of a repeated IV |
+|---|---|
+| 2²⁴ (about 17 million) | 1 in 560 trillion |
+| 2²⁸ (about 270 million) | 1 in 2.2 trillion |
+| 2³² (about 4.3 billion) | 1 in 8.6 billion |
+| 2⁴⁰ (about 1.1 trillion) | 1 in 131,000 |
+
+NIST sets the limit at 2³² messages per key when IVs are random. That counts every process and device using the key.
+
+Whether you'll ever get there depends on message size. At 4 MiB per chunk, 2³² messages is 16 PiB of data. A service encrypting 1,000 small records per second under one key arrives in 50 days.
+
+## Designs that hold up
+
+**Use a new key per file.** Generate a random key for each file and encrypt that key with a longer-lived one. A repeat then only matters within a single file. BitAtlas works this way. Each file gets its own random 256-bit key, which is stored [encrypted with your master key](https://github.com/bitatlas-group/bitatlas/blob/main/docs/account-keys.md). If you wrap keys with AES-GCM, each wrap counts as one message under the wrapping key, and it needs its own IV too.
+
+Inside a file, chunk numbers make fine IVs as long as that key only ever encrypts one version of the file. When the file changes, make a new key. Our post on [streaming encryption](/blog/streaming-encryption-large-file-uploads) covers the chunking.
+
+**Derive a key per message.** For lots of small records, storing a wrapped key for each one is clumsy. You can derive it from a root key and a random salt instead:
+
+```typescript
+const enc = new TextEncoder();
+
+// root: 32 random bytes, imported once with
+// crypto.subtle.importKey('raw', bytes, 'HKDF', false, ['deriveKey'])
+function messageKey(root: CryptoKey, salt: Uint8Array<ArrayBuffer>, use: KeyUsage) {
+  return crypto.subtle.deriveKey(
+    { name: 'HKDF', hash: 'SHA-256', salt, info: enc.encode('records/v1') },
+    root, { name: 'AES-GCM', length: 256 }, false, [use],
+  );
+}
+
+// Output: 32-byte salt, 12-byte IV, then ciphertext and tag
+export async function seal(root: CryptoKey, data: Uint8Array<ArrayBuffer>) {
+  const salt = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const key = await messageKey(root, salt, 'encrypt');
+  const body = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, data);
+  return new Uint8Array([...salt, ...iv, ...new Uint8Array(body)]);
+}
+
+export async function open(root: CryptoKey, sealed: Uint8Array<ArrayBuffer>) {
+  const key = await messageKey(root, sealed.slice(0, 32), 'decrypt');
+  const iv = sealed.slice(32, 44);
+  return new Uint8Array(
+    await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, sealed.slice(44)),
+  );
+}
+```
+
+Now the salt and the IV would both have to repeat. AWS describes the [same approach](https://aws.amazon.com/blogs/security/how-aws-kms-and-aws-encryption-sdk-overcome-symmetric-encryption-bounds) for KMS and its Encryption SDK. The price is 60 extra bytes per record, tag included, and one key derivation per call. Array spreading is slow for large inputs, so use `set()` on a preallocated array if your records aren't small.
+
+Notice that `seal` has no IV parameter. Callers can't pass in an old one, and the IV travels with the ciphertext instead of living in a column somebody might reuse.
+
+**Pick a more forgiving cipher.** With [AES-GCM-SIV](https://www.rfc-editor.org/rfc/rfc8452), a repeated nonce only shows whether two messages were identical. XChaCha20-Poly1305 has a 24-byte nonce, so random values are safe for far more messages. [MDN's list](https://developer.mozilla.org/en-US/docs/Web/API/SubtleCrypto/encrypt) of algorithms for `encrypt()` has neither, so you need a library such as [noble-ciphers](https://www.npmjs.com/package/@noble/ciphers), which includes both.
+
+## Check the data you already have
+
+If you store IVs next to a key ID, one query finds repeats:
+
+```sql
+SELECT key_id, iv, COUNT(DISTINCT ciphertext) AS messages
+FROM encrypted_records
+GROUP BY key_id, iv
+HAVING COUNT(DISTINCT ciphertext) > 1;
+```
+
+Counting distinct ciphertexts leaves out plain copies of a row, which are harmless. The query can't see values that were overwritten, so run it across a backup and the live table together, and read the code that updates records.
+
+If it returns rows, treat those messages as readable by anyone who has had access to the ciphertexts. Fix the cause first, then encrypt everything under that key again with a new one. Compare important records with another source where you can, because a valid tag under the old key no longer proves much. Old backups keep the exposed versions until you delete them, so rotate any passwords or API keys that were in there.

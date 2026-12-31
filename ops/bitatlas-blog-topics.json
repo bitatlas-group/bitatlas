@@ -1525,6 +1525,116 @@
         "browser benchmarks"
       ],
       "brief": "Benchmarking client-side cryptography in WebAssembly vs Web Crypto API vs pure JavaScript \u2014 real throughput numbers for AES-GCM, ChaCha20-Poly1305, and ed25519 operations across Chrome, Firefox, and Safari in 2026."
+    },
+    {
+      "slug": "aes-gcm-nonce-reuse-random-iv-limits",
+      "keywords": [
+        "AES-GCM",
+        "nonce reuse",
+        "initialisation vector",
+        "Web Crypto API",
+        "client-side encryption"
+      ],
+      "brief": "What one repeated AES-GCM nonce gives an attacker, where repeats come from in real applications, how many messages a key can take with random IVs, and designs that rule reuse out."
+    },
+    {
+      "slug": "aes-gcm-associated-data-context-binding",
+      "keywords": [
+        "AES-GCM",
+        "associated data",
+        "AAD",
+        "ciphertext substitution",
+        "authenticated encryption"
+      ],
+      "brief": "Using associated data to bind a ciphertext to its record, owner and version, so a storage server can't swap or roll back encrypted values unnoticed. Include what AAD can't detect and how to test for swaps."
+    },
+    {
+      "slug": "mcp-tool-results-untrusted-file-content",
+      "keywords": [
+        "MCP",
+        "prompt injection",
+        "tool results",
+        "untrusted content",
+        "AI agent security"
+      ],
+      "brief": "What happens when an MCP tool returns a file that contains instructions for the model, and which controls belong in the server, the client and the approval step. Be clear about what can't be fully prevented."
+    },
+    {
+      "slug": "argon2id-vs-pbkdf2-browser-key-derivation",
+      "keywords": [
+        "Argon2id",
+        "PBKDF2",
+        "key derivation",
+        "password hashing",
+        "browser cryptography"
+      ],
+      "brief": "Choosing between Argon2id and PBKDF2 for deriving encryption keys from a password in the browser: memory hardness, Web Crypto support, WebAssembly cost, and how to measure parameters on slow devices."
+    },
+    {
+      "slug": "eu-data-act-cloud-switching-encrypted-exports",
+      "keywords": [
+        "EU Data Act",
+        "cloud switching",
+        "data portability",
+        "encrypted export",
+        "vendor lock-in"
+      ],
+      "brief": "What the EU Data Act's rules on switching between data processing services mean for a storage product whose server can't read the data, with a design for encrypted exports. Check the current text and dates first."
+    },
+    {
+      "slug": "ai-agent-concurrent-file-writes-conditional-requests",
+      "keywords": [
+        "AI agent storage",
+        "concurrent writes",
+        "ETag",
+        "If-Match",
+        "lost updates"
+      ],
+      "brief": "Stopping two agents from overwriting each other's files: ETags, If-Match and If-None-Match on object storage, retry rules, and what changes when the content is encrypted on the client."
+    },
+    {
+      "slug": "encrypted-storage-metadata-size-padding",
+      "keywords": [
+        "metadata leakage",
+        "file size",
+        "padding",
+        "zero-knowledge storage",
+        "traffic analysis"
+      ],
+      "brief": "What an encrypted store still shows its host: sizes, names, times and access patterns. Compare padding schemes such as fixed blocks and Padme, and show how to measure the storage overhead on your own files."
+    },
+    {
+      "slug": "mcp-resources-vs-tools-file-access",
+      "keywords": [
+        "MCP",
+        "MCP resources",
+        "MCP tools",
+        "file access",
+        "server design"
+      ],
+      "brief": "When an MCP server should expose files as resources and when as tools: who decides to load them, how clients support each, listing large collections, and returning big or binary files."
+    },
+    {
+      "slug": "eu-cyber-resilience-act-encryption-software",
+      "keywords": [
+        "Cyber Resilience Act",
+        "EU regulation",
+        "open source",
+        "vulnerability reporting",
+        "software security"
+      ],
+      "brief": "What the EU Cyber Resilience Act asks of teams that ship encryption software, SDKs and MCP servers: scope, open-source stewards, vulnerability reporting and SBOMs. Check the current text and dates first."
+    },
+    {
+      "slug": "content-security-policy-end-to-end-encrypted-web-apps",
+      "keywords": [
+        "Content Security Policy",
+        "end-to-end encryption",
+        "XSS",
+        "Trusted Types",
+        "web application security"
+      ],
+      "brief": "How injected script defeats encryption in a web app even when keys are non-extractable, and what CSP, Trusted Types, Subresource Integrity and isolated origins do and don't fix."
     }
   ]
 }
