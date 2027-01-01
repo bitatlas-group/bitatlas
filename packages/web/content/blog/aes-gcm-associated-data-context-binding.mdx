@@ -1,0 +1,164 @@
+---
+title: "AES-GCM Associated Data: Stop a Storage Server From Swapping Encrypted Records"
+description: "AES-GCM proves a ciphertext is intact, but it can't tell you which record it belongs to. How to bind record, owner and version with associated data, what that misses, and how to test for swaps."
+date: "2027-01-01"
+author: "BitAtlas Team"
+slug: "aes-gcm-associated-data-context-binding"
+keywords: ["AES-GCM", "associated data", "AAD", "ciphertext substitution", "authenticated encryption"]
+readingTime: "6 min read"
+---
+
+AES-GCM tells you that a ciphertext was made with your key and hasn't changed since. It says nothing about where that ciphertext belongs. If one key protects many records, whoever runs the database can copy record B's ciphertext into record A's row, and your code will decrypt it without an error.
+
+## Swap two records
+
+Paste this into a browser console on any HTTPS page. A company keeps payment details for two suppliers under one key. The host has the ciphertexts but not the key.
+
+```javascript
+const enc = new TextEncoder();
+const key = await crypto.subtle.generateKey(
+  { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+);
+const seal = async (text) => {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const body = await crypto.subtle.encrypt({ name: 'AES-GCM', iv }, key, enc.encode(text));
+  return { iv, body };
+};
+const open = async ({ iv, body }) => new TextDecoder().decode(
+  await crypto.subtle.decrypt({ name: 'AES-GCM', iv }, key, body),
+);
+
+const store = {
+  acme: await seal('pay to account 1111'),
+  mallory: await seal('pay to account 9999'),
+};
+
+// The host's side: no key needed
+store.acme = store.mallory;
+console.log(await open(store.acme)); // pay to account 9999
+```
+
+An old copy of the right record works too, such as a list of admins from before someone was removed.
+
+Real products have had this problem. In 2024, researchers [studied five encrypted storage services](https://eprint.iacr.org/2024/1616) and found several where a malicious server could swap file names or move files, because nothing tied a file's name, contents and location together. One fix they suggest is to include the file's ID as associated data.
+
+## Bind the context
+
+Associated data (AAD) is extra input that GCM authenticates but doesn't encrypt. It isn't part of the output and adds no bytes to it. You supply it again when you decrypt, and if a single byte differs, decryption fails.
+
+```typescript
+// sealed.ts
+const enc = new TextEncoder();
+
+export interface Context {
+  recordId: string;
+  field: string;
+  ownerId: string;
+  version: number;
+}
+export interface Sealed { iv: Uint8Array<ArrayBuffer>; body: ArrayBuffer }
+
+const aad = (c: Context) => enc.encode(JSON.stringify(
+  ['records/v1', c.recordId, c.field, c.ownerId, String(c.version)],
+));
+
+export async function seal(
+  key: CryptoKey, ctx: Context, data: Uint8Array<ArrayBuffer>,
+): Promise<Sealed> {
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const body = await crypto.subtle.encrypt(
+    { name: 'AES-GCM', iv, additionalData: aad(ctx) }, key, data,
+  );
+  return { iv, body };
+}
+
+export async function open(key: CryptoKey, expected: Context, sealed: Sealed) {
+  return new Uint8Array(await crypto.subtle.decrypt(
+    { name: 'AES-GCM', iv: sealed.iv, additionalData: aad(expected) }, key, sealed.body,
+  ));
+}
+```
+
+The `aad` function is short, but it's easy to get wrong:
+
+- **Keep the boundaries between fields.** If you just join strings, user `1` with record `23` gives the same bytes as user `12` with record `3`. A JSON array doesn't have that problem.
+- **Fix the types.** [node-postgres returns 64-bit integers as strings](https://www.npmjs.com/package/pg-types), so a version can be `3` when you write it and `"3"` when you read it back. `String()` makes them equal.
+- **Agree on exact bytes across languages.** By default, Python's `json.dumps` puts a space after each comma and escapes `é`. JavaScript does neither.
+- **Use IDs that never change.** If you bind a file name or folder path, every rename means encrypting again.
+
+Watch the spelling as well. Web Crypto ignores properties it doesn't know, so if you write `aad` instead of `additionalData` in both calls, everything works and nothing is bound. We checked this in Chromium 159 and Node 22. TypeScript catches it in an object literal, but plain JavaScript won't.
+
+## Compare with what you asked for
+
+The expected context has to come from the client. This is the mistake to look for in review:
+
+```typescript
+const row = await api.getRecord(id);
+
+// Wrong: checks the row against itself
+await open(key, { ...row, field: 'bank' }, row);
+
+// Right: checks the row against the request
+await open(key, { recordId: id, field: 'bank', ownerId, version: row.version }, row);
+```
+
+In the first call, the host can return Mallory's complete row, ID included, and everything matches.
+
+The version is a special case, because the client often doesn't know the latest one. Take it from the row. Once decryption succeeds you know that number is genuine, so you can compare it with the highest version this client has seen for the record. If it's lower, stop.
+
+## If every file has its own key
+
+Separate keys stop the host from swapping only the ciphertext, since the other file's key won't open it. The host can still move a file and its wrapped key together.
+
+You can close that gap by passing the context when you encrypt the file key. It's also cheaper to maintain. When a file changes owner, you encrypt a 32-byte key again and leave the file alone. This relies on making a new key for each version of the contents. If you reuse the key, bind the version on the contents too.
+
+## What AAD can't detect
+
+- **A rollback, if the client has no memory.** A new device has never seen version 5, so version 4 looks fine.
+- **Missing records.** If the host says a record doesn't exist, there is nothing to decrypt and nothing to fail.
+- **Different answers for different people.** The host can show Alice version 5 and Bob version 4. Clients only find out by comparing notes. The [SUNDR paper](https://www.usenix.org/legacy/event/osdi04/tech/li_j.html) from 2004 is a good introduction.
+- **Who wrote it.** Anyone with the key can make a valid ciphertext for any context. If readers shouldn't be able to write, you need signatures.
+- **Whatever you left out.** A file type or sharing setting stored next to the ciphertext can still be changed.
+
+An encrypted manifest helps with the first two. It lists every record ID with its current version, and has a version number of its own. The client then has one number to remember instead of thousands, and a new device can get that number from an old one.
+
+## Test for swaps
+
+```javascript
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { seal, open } from './sealed.js';
+
+const key = await crypto.subtle.generateKey(
+  { name: 'AES-GCM', length: 256 }, false, ['encrypt', 'decrypt'],
+);
+const ctx = { recordId: 'r1', field: 'bank', ownerId: 'u1', version: 3 };
+const data = new TextEncoder().encode('pay to account 1111');
+const sealed = await seal(key, ctx, data);
+
+test('opens in its own context', async () => {
+  assert.deepEqual(await open(key, ctx, sealed), data);
+});
+
+for (const change of [
+  { recordId: 'r2' }, { field: 'notes' }, { ownerId: 'u2' }, { version: 2 },
+]) {
+  test(`rejects ${JSON.stringify(change)}`, async () => {
+    await assert.rejects(
+      open(key, { ...ctx, ...change }, sealed), { name: 'OperationError' },
+    );
+  });
+}
+```
+
+Keep the first test. Without it, an `open` that always throws would pass the rest.
+
+These tests can't catch the "row against itself" mistake, so also run your real read function against a hostile API stub. Ask for `r1` and return the whole of `r2`. Then return version 3 after the client has already read version 4. Both reads should fail.
+
+Web Crypto throws the same `OperationError` for a wrong context, a wrong key and damaged data. Log the IDs you expected, and don't tell users their password is wrong.
+
+## Adding it to existing data
+
+Old records have no AAD. It's tempting to try with the context first and fall back to decrypting without it, but then every old ciphertext still opens in any row, including old copies of records you've already upgraded. Encrypt everything again under a new key and stop accepting the old one when you're done.
+
+That step trusts whatever the host returns while it runs. If two records were swapped before then, you'll bind them in the wrong place, so check the important ones against another source first.
